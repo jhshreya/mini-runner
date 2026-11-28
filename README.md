@@ -239,6 +239,7 @@ scheduled plan, and its only automatic start is the Termux:Boot script you insta
 - The **Mission Kit** name and the **Mission Kit logo** (`assets/logo.svg`) are marks of Mission Kit and are
   not covered by the MIT license. Forks and redistributions must not use them in a way that suggests
   endorsement.
+- The mark in `assets/logo.svg` is the Mission Kit mark (a white stroke on the dark board), not the older Agent Kit / Startup Kit logo.
 - **To use your own image:** replace `assets/logo.svg` with any SVG (square works best), or point
   `MINIRUNNER_LOGO` at another file. `board/server.py` serves it at `/logo.svg`, and `board/index.html`
   shows it at the top left of the board (the `MK_LOGO` constant, `<img class="mk" src="/logo.svg">`). The
