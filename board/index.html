@@ -188,8 +188,18 @@ const vocabBy = f => Object.fromEntries(Object.entries(VOCAB).filter(([, v]) => 
 // what is happening now, most urgent first: a job running, a job waiting for a runner, a job waiting on a person
 const LIVE_ROLES = ["run", "queue", "hold"];
 // a pipeline is live (on the top, with a job strip) while something runs, waits for a runner or waits on a
-// person (the server sends "manual" for a pipeline blocked only by manual jobs)
-const isLive = p => !!VOCAB[p.state]?.live;
+// person (the server sends "manual" for a pipeline blocked only by manual jobs). A hold goes stale: a
+// pipeline parked on a manual job (a blocking prod promote nobody runs) stops being live once it has not
+// changed for HOLD_MAX_AGE_MS, and shows like any finished pipeline (word MANUAL, no strip, not the top).
+// No readable timestamp counts as recent.
+const HOLD_MAX_AGE_MS = 24 * 3600 * 1000;
+const isLive = p => {
+  const v = VOCAB[p.state];
+  if (!v?.live) return false;
+  if (v.role !== "hold") return true;
+  const t = Date.parse(p.updated);
+  return !Number.isFinite(t) || Date.now() - t < HOLD_MAX_AGE_MS;
+};
 const jobsOf = p => (p.stages || []).flatMap(sg => sg.jobs || []);
 // the state a live pipeline is really in, read from its jobs: any running = running; else any waiting for a
 // runner = queued; else any manual = manual. A pipeline held by a person stays held unless a job runs

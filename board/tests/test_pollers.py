@@ -207,6 +207,30 @@ class ClassWhitelist(unittest.TestCase):
         self.assertEqual(json.loads(out), ["queued", "other", "other"])
 
 
+class StaleHold(unittest.TestCase):
+    """A pipeline parked on a manual job for days must not hold the top forever."""
+
+    def run_is_live(self, cases):
+        src = (HERE / "index.html").read_text()
+        vocab = re.search(r"const VOCAB = \{.*?\n\};", src, re.S).group(0)
+        hold = re.search(r"const HOLD_MAX_AGE_MS = [^\n]*;", src).group(0)
+        is_live = re.search(r"const isLive = p => \{.*?\n\};", src, re.S).group(0)
+        js = f"{vocab}\n{hold}\n{is_live}\nconst cases = {json.dumps(cases)};\n" \
+             "const now = Date.now();\n" \
+             "console.log(JSON.stringify(cases.map(([st, ago]) => isLive({state: st, " \
+             "updated: ago === null ? null : new Date(now - ago * 1000).toISOString()}))))"
+        out = subprocess.run(["node", "-e", js], capture_output=True, text=True, check=True).stdout
+        return json.loads(out)
+
+    @unittest.skipUnless(shutil.which("node"), "node not installed")
+    def test_old_manual_is_at_rest_recent_manual_is_live(self):
+        twelve_days, ten_min = 12 * 86400, 600
+        self.assertEqual(
+            self.run_is_live([["manual", twelve_days], ["manual", ten_min], ["manual", None],
+                              ["running", twelve_days], ["queued", twelve_days], ["ok", ten_min]]),
+            [False, True, True, True, True, False])
+
+
 class Logging(unittest.TestCase):
     """(f) real errors reach board.log, once per change, with a size cap."""
 
