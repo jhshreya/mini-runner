@@ -74,6 +74,5 @@ The control scripts also read `PROOT_DISTRO`, `GITLAB_RUNNER_BIN`, `GITLAB_RUNNE
 | Footer error lines | 5, then "+N more errors" | `server.py` `MAX_ERRORS` |
 | History dots, median floor, "slow" factor | 20, 5 runs, 2x the median | `logic.py` |
 | Device sample interval, history window | 5 min, 24 h | `store.py` |
-| Stale hold (a pipeline parked on a manual job stops counting as live: no job strip, not on the top) | 24 h without an update | `index.html` `HOLD_MAX_AGE_MS` |
 | Stalled-queue alert | jobs ready for over 3 min while every online runner is idle | `index.html` |
 | Temperature warning, alert | 40°, 45° | `index.html` |
