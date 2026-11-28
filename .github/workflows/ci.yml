@@ -31,5 +31,5 @@ jobs:
       - name: Shell scripts parse
         run: |
           for f in board/board-ctl.sh scripts/*.sh scripts/termux-boot/00-mini-runner; do
-            sh -n "$f"
+            case "$(head -n 1 "$f")" in *bash*) bash -n "$f" ;; *) sh -n "$f" ;; esac
           done
