@@ -7,8 +7,8 @@
 - CI jobs run inside `proot-distro login --isolated`, which hides the Termux home (board config, SSH keys)
   from them. They still run with the same Android uid as Termux: proot isolates by path and is **not** a
   security boundary. Only run code you trust.
-- **Never attach a self-hosted runner to a public repo.** A fork's pull request would run arbitrary code on
-  the phone, inside your network.
+- **Public repos need the fork approval gate.** A fork's pull request can run its own code on the phone.
+  Follow "Public repositories" in the README before attaching the runner to a public repo.
 - sshd accepts public keys only and is reachable over a private overlay network only.
 
 ## Reporting

@@ -62,8 +62,8 @@ version renames the state vocabulary, config keys and environment variables to E
   this on every install is not written yet (see Gaps).
 - **proot isolates by path; it is not a security boundary.** Jobs run with the same Android uid as Termux.
   Only run code you trust, from repos you control.
-- **Never attach a self-hosted runner to a public repo.** A fork's pull request would run arbitrary code on
-  your phone, inside your network.
+- **Public repos: only with fork approval on.** A fork's pull request can change the workflow and run its
+  own code on your phone. Turn on the approval gate first (see [Public repositories](#public-repositories)).
 - **Jobs reach the phone only when asked.** GitLab: `run_untagged = false`, so only jobs tagged
   `android-arm64` run here. GitHub: only workflows with `runs-on: [self-hosted, android-arm64]`.
 - **Read-only board tokens.** GitLab `read_api`; GitHub fine-grained, read-only Actions (and optionally
@@ -87,8 +87,8 @@ version renames the state vocabulary, config keys and environment variables to E
   task killers can stop runners at any time. A setup counts as working only after a **24 h soak** with no
   manual restarts.
 - **Disk grows.** `actions-runner-*/_work` and the GitLab build dirs are never cleaned automatically.
-- **Not a sandbox, and never public repos.** proot isolates by path, not by user, and a public repo lets
-  strangers run code on the phone. See Guards.
+- **Not a sandbox.** proot isolates by path, not by user. On a public repo, a fork's pull request runs on
+  the phone only after you approve it. See [Public repositories](#public-repositories).
 
 ## How it fails (and how to see it)
 
@@ -167,6 +167,32 @@ or a secret. The same steps, as a Mission Kit plan, are in [`plan-template.md`](
     intervention (Android did not kill them); that is a measurement, not a passed acceptance: jobs passing
     throughout and recovery after a reboot were not checked.
 
+
+## Public repositories
+
+The phone can run CI for a public repo. The risk is specific: on a `pull_request` event GitHub uses the
+workflow file from the pull request, so a fork can point a job at your runner and run its own commands.
+Close that door before you register the runner:
+
+1. **Require approval for fork pull requests.** Repository Settings, Actions, General, "Approval for running fork pull request
+   workflows from contributors": choose **Require approval for all external contributors**. No
+   workflow from a fork starts until a maintainer approves that run. Read the workflow diff before you
+   approve.
+2. **Send fork pull requests to GitHub-hosted runners.** They are free for public repos. Keep the phone for
+   pushes to your own branches, schedules and manual runs:
+
+   ```yaml
+   runs-on: ${{ github.event.pull_request.head.repo.fork && 'ubuntu-latest' || fromJSON('["self-hosted","android-arm64"]') }}
+   ```
+
+   This is routing, not protection: a fork can edit that line, which is why step 1 comes first.
+3. **Keep secrets away from the public runner.** Give it its own proot rootfs, with no other runner's
+   credentials and no board tokens readable from it, and do not rely on repository secrets in jobs a fork
+   can reach (GitHub withholds them from fork pull requests by default).
+
+Not shipped yet, planned for the next version: ephemeral registration (a clean rootfs per job) and a
+`doctor` check that refuses to start a public runner without the approval gate. Until then, treat the
+public runner as a machine that has run code you reviewed, not code you trust blindly.
 
 ## Migrating from hand-rolled control scripts
 
