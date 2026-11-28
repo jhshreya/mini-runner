@@ -27,7 +27,7 @@ running, what is stuck and what broke.
 |---|---|
 | Device | Samsung Galaxy A17 5G (Exynos 1330, 8 cores, about 7 GB RAM visible), arm64 |
 | Android | Android 16 / One UI 8.5. The bootloader **cannot** be unlocked (One UI 8 removed OEM unlock): no root, no native Linux |
-| Userland | [Termux](https://termux.dev) + Termux:Boot + Termux:API, all from F-Droid or all from the Termux GitHub releases, never mixed. Which of the two sources the proven device used is **to be confirmed** |
+| Userland | [Termux](https://termux.dev) + Termux:Boot + Termux:API, all from F-Droid or all from the Termux GitHub releases, never mixed. The proven device uses the GitHub releases (Termux 0.118.3, Termux:API 0.53.0, Termux:Boot 0.8.1, arm64), sideloaded with `adb install`; the GitHub builds are debug-signed, which is what lets `adb shell run-as com.termux` bootstrap the device remotely. On Samsung, Play Protect blocked `adb install` until "Verify apps over USB" was turned off |
 | Linux | `proot-distro` Ubuntu inside Termux |
 | Access | Termux `sshd` on port 8022 (the Termux default), key-only, reachable only over a private overlay network (`OVERLAY_NET`: Tailscale, WireGuard, ZeroTier...) |
 | Running since | 2026-11-25 |
@@ -100,7 +100,7 @@ version renames the state vocabulary, config keys and environment variables to E
 | Error lines in the footer | Board footer (up to 5, then "+N more errors") | A forge, project or repo failed to poll (bad token, 5xx, renamed project), or a broken `config.json` entry (`config: gitlab[N] ...`). The full list goes to `board.log`. |
 | "The board server is not responding" | Board footer | `server.py` is down. `board/board-ctl.sh restart`; read `board.out` for crashes before logging started. |
 | "Sample data: config.json not found" | Board footer | No config file; the board shows demo data. |
-| Jobs die mid-run, or processes vanish after a while | `runner.log`, `gh-<id>.log` | **Phantom process killer.** On Android 14+ turn on Developer options, "Disable child process restrictions". On 12-13 the usual workaround is `adb shell device_config put activity_manager max_phantom_processes 2147483647` plus `adb shell device_config set_sync_disabled_for_tests persistent`. Both are **to be confirmed** on a test device. Also set Termux battery usage to "Unrestricted". |
+| Jobs die mid-run, or processes vanish after a while | `runner.log`, `gh-<id>.log` | **Phantom process killer.** On Android 14+ turn on Developer options, "Disable child process restrictions". On 12-13 the usual workaround is `adb shell device_config put activity_manager max_phantom_processes 2147483647` plus `adb shell device_config set_sync_disabled_for_tests persistent`. On the proven Android 16 device these were applied over adb: global setting `settings_enable_monitor_phantom_procs=false`, `max_phantom_processes` at its maximum (`activity_manager` device_config), `deviceidle whitelist +com.termux`, appops `RUN_ANY_IN_BACKGROUND` allowed for Termux and Termux:Boot, `stay_on_while_plugged_in=7`, plus `termux-wake-lock`. The exact command lines were not recorded and are **to be confirmed**. Also set Termux battery usage to "Unrestricted". |
 | Battery or temperature trending badly | Board chart (24 h) and stats (amber at 40°, red at 45°) | Charging heat under sustained load. Use the phone's battery-protection charge limit (e.g. 80%) and keep it ventilated. |
 
 Logs and pidfiles live in `MINIRUNNER_RUN` (default `~/mini-runner/run`): `board.log` (rotates at 256 KB, one
@@ -146,7 +146,7 @@ or a secret. The same steps, as a Mission Kit plan, are in [`plan-template.md`](
    and `listen_address = "127.0.0.1:9252"` if you want the board's runner line. GitHub: in each
    `/root/actions-runner-<id>`, run `./config.sh --url https://github.com/OWNER/REPO --labels android-arm64`
    and paste the registration token at the prompt. The exact registration commands and prompts for current
-   runner versions are **to be confirmed**; follow each forge's runner docs where they differ.
+   runner versions are **to be confirmed**; follow each forge's runner docs where they differ. Proven outcome: gitlab-runner 19.6.1 linux-arm64 as an instance runner (shell executor, tag `android-arm64`, untagged off, `concurrent = 1`, metrics on `127.0.0.1:9252`, builds under `/root/builds` in proot) and actions-runner 2.338.2 linux-arm64 with `--no-default-labels --labels android-arm64`, `RUNNER_ALLOW_RUNASROOT=1`, one directory per repo; both downloads checked against their published sha256.
 8. **Route jobs (HITL 3: which jobs and repos go to the phone).** GitLab: add `tags: [android-arm64]` to the
    chosen jobs. GitHub: `runs-on: [self-hosted, android-arm64]`. Start with lint and unit tests, not
    tight-timeout or container jobs. This changes CI for everyone on those repos, so agree on it first.
@@ -163,7 +163,17 @@ or a secret. The same steps, as a Mission Kit plan, are in [`plan-template.md`](
 12. **Accept (HITL 5: 24 h soak).** Leave it plugged in for 24 h with real jobs routed to it. Suggested
     acceptance (criteria **to be confirmed**): without touching it, the runners stayed online, jobs passed,
     the temperature stayed under 45° and a reboot brought everything back. Until then the phone is not part
-    of your fleet.
+    of your fleet. Measured on the proven device: the three runner processes stayed up 1 d 21 h with no
+    intervention (Android did not kill them); that is a measurement, not a passed acceptance: jobs passing
+    throughout and recovery after a reboot were not checked.
+
+
+## Migrating from hand-rolled control scripts
+
+Older control scripts often stop only the shell they started, leaving the proot processes alive. Before the
+first `start` with this recipe, kill the old process groups (`kill -s TERM -- -<pgid>`, found with
+`ps -o pid,pgid,cmd`). Otherwise the new GitLab runner exits and each GitHub runner loops on
+"A session for this runner already exists" until the old listener dies (about a minute after it does).
 
 ## Board
 
