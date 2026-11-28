@@ -1,0 +1,521 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>Mini Runner</title>
+<link rel="manifest" href="/manifest.json">
+<meta name="theme-color" content="#1b1e22">
+<style>
+/* Departures board: graphite, amber split-flap letters, each repo is a train. */
+:root {
+  --board: #1b1e22;
+  --board-deep: #141619;
+  --tile: #2a2e34;
+  --tile-edge: #0e1012;
+  --flap: #f6cf5b;
+  --text: #e9e6dc;
+  --dim: #858d96;
+  --ok: #67d590;
+  --fail: #ff5d4f;
+  --run: #f6cf5b;
+  --queue: #f29a3a;
+  --hold: #7cb7e8;
+  --off: #3a3f46;
+  --sans: "Roboto Condensed", sans-serif-condensed, "Arial Narrow", sans-serif;
+  --mono: "Roboto Mono", "Droid Sans Mono", "DejaVu Sans Mono", monospace;
+}
+* { box-sizing: border-box; margin: 0; padding: 0; }
+html, body { height: 100%; background: var(--board); color: var(--text); font-family: var(--sans); overflow: hidden; }
+body { display: grid; grid-template-columns: 1fr 30vw; grid-template-rows: auto auto 1fr auto; height: 100vh; height: 100dvh; font-variant-numeric: tabular-nums; }
+
+/* split-flap: each letter on its own tile with a fold in the middle */
+.flap { display: inline-flex; gap: .35vh; }
+.flap i { font-style: normal; font-family: var(--mono); font-weight: 700; color: var(--c, var(--flap)); background: linear-gradient(var(--tile) 49%, var(--tile-edge) 49% 51%, var(--tile) 51%); border-radius: .5vh; text-align: center; line-height: 1.18; box-shadow: inset 0 -.25vh 0 rgba(0,0,0,.35); }
+.flap i { position: relative; overflow: hidden; }
+/* the fold cuts across the letter, above the text; bottom half slightly darker */
+.flap i::after { content: ""; position: absolute; left: 0; right: 0; top: 50%; height: max(1px, .3vh); transform: translateY(-50%); background: var(--board-deep); box-shadow: 0 1px 0 rgba(255,255,255,.06); }
+.flap i::before { content: ""; position: absolute; inset: 50% 0 0; background: rgba(0,0,0,.18); pointer-events: none; }
+.flap i.sp { opacity: .55; }
+.flap i.flip { animation: flip 45ms ease-in; }
+@keyframes flip { 50% { transform: scaleY(.08); filter: brightness(.6); } }
+
+/* top: the verdict in large flaps, clock on the right */
+.top { grid-column: 1 / -1; display: grid; grid-template-columns: auto minmax(0, 1fr) auto; column-gap: 2vw; align-items: center; padding: 2vh 2.4vw 1.6vh; background: var(--board-deep); }
+.top .mid { grid-column: 2; display: flex; align-items: center; justify-content: center; gap: 1.6vw; min-width: 0; }
+.top .mid .flap { flex: none; }
+.mk { grid-column: 1; justify-self: start; width: 8.4vh; height: 8.4vh; color: #e6e6e6; }
+.top .flap i { font-size: 7vh; width: 5.2vh; }
+.top.idle .flap i { --c: var(--dim); }
+.top .flap i { color: var(--c, var(--flap)); }
+.top .sub { font-size: 3vh; color: var(--dim); margin-left: .4vw; align-self: flex-end; padding-bottom: 1vh; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; min-width: 0; }
+.clock { grid-column: 3; justify-self: end; text-align: right; line-height: 1; }
+.clock b { font-family: var(--mono); font-size: 7vh; font-weight: 700; color: var(--text); }
+
+/* stats strip */
+.stats { grid-column: 1 / -1; display: flex; gap: 3.2vw; padding: 1.2vh 2.4vw; border-bottom: .3vh solid var(--tile); }
+.stat { display: flex; align-items: baseline; gap: .6vw; white-space: nowrap; }
+.stat b { font-size: 3.8vh; font-weight: 700; }
+.stat span { font-size: 2.5vh; color: var(--dim); }
+.stat.warn b { color: var(--queue); } .stat.bad b { color: var(--fail); }
+.stat.alert span { color: var(--fail); }
+
+/* the board */
+.board { grid-column: 1; grid-row: 3; padding: 1.2vh 2.4vw 0; overflow: hidden; display: flex; flex-direction: column; }
+.train { display: grid; grid-template-columns: 2.4vh minmax(0, 1fr) auto; grid-template-rows: auto auto; column-gap: 1.4vw; row-gap: .4vh; align-items: center; padding: 1.3vh 0; border-bottom: 1px solid var(--tile); }
+.board > * { flex: none; }
+.train:last-of-type { border-bottom: 0; }
+.board > .more { font-size: 2.6vh; color: var(--dim); padding: 1vh 0 0 calc(2.4vh + 1.4vw); white-space: nowrap; }
+.board > .more em { font-style: normal; font-weight: 700; color: var(--fail); }
+.sig { width: 2.4vh; height: 2.4vh; border-radius: 50%; background: var(--c, var(--off)); }
+.ok { --c: var(--ok); } .failed { --c: var(--fail); } .running { --c: var(--run); } .queued { --c: var(--queue); }
+/* on hold (waiting on a person): its own colour on the signal, the word and the live history dot (the run
+   itself), not the job pills or past runs */
+.train.manual > .sig, .train.manual > .status, .top.manual, .hist i.now.manual { --c: var(--hold); }
+.running .sig { animation: blink 1.2s steps(2, jump-none) infinite; }
+@keyframes blink { 50% { opacity: .25; } }
+.name { display: flex; align-items: baseline; gap: 1vw; min-width: 0; }
+.name b { font-size: 4.4vh; font-weight: 700; white-space: nowrap; }
+.name span { font-size: 2.6vh; color: var(--dim); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.status { grid-row: 1 / 3; grid-column: 3; text-align: right; }
+.status .flap i { font-size: 4vh; width: 3.1vh; }
+.status small { display: block; font-size: 2.5vh; color: var(--dim); margin-top: .5vh; }
+.status small em { font-style: normal; font-weight: 700; color: var(--queue); }
+.hist { grid-column: 2; grid-row: 2; display: flex; gap: .4vw; align-items: flex-end; height: 2.6vh; }
+.hist i { flex: none; width: 1vw; height: 1.4vh; border-radius: .3vh; background: var(--c, var(--off)); opacity: .9; }
+.hist i:last-of-type { height: 2.4vh; opacity: 1; }
+/* running pipeline: its jobs in one line, like a queue. The lane is a fixed window as wide as columns 2-3
+   (the same in every card); the strip slides inside it so the current job sits at the lane's centre.
+   The mask stops (--ma..--md, px) come from layoutStrips(): opaque from the 2nd job before to the 2nd after. */
+@property --ma { syntax: "<length>"; inherits: false; initial-value: 0px; }
+@property --mb { syntax: "<length>"; inherits: false; initial-value: 0px; }
+@property --mc { syntax: "<length>"; inherits: false; initial-value: 0px; }
+@property --md { syntax: "<length>"; inherits: false; initial-value: 0px; }
+.lane { grid-column: 2 / 4; overflow: hidden; margin-top: .9vh; padding: .2vh 0;
+  -webkit-mask-image: linear-gradient(to right, transparent var(--ma), #000 var(--mb), #000 var(--mc), transparent var(--md));
+  mask-image: linear-gradient(to right, transparent var(--ma), #000 var(--mb), #000 var(--mc), transparent var(--md)); }
+.strip { display: flex; flex-wrap: nowrap; align-items: center; gap: 1.2vw; width: max-content; will-change: transform; }
+.stg { display: flex; flex: none; align-items: center; gap: .5vw; }
+.stg + .stg::before { content: ""; width: 1.4vw; height: .3vh; background: var(--tile); margin-right: .2vw; }
+.stg > span { font-size: 2.2vh; color: var(--dim); white-space: nowrap; }
+.job { position: relative; overflow: hidden; display: inline-flex; align-items: center; gap: .5vw; font-size: 2.5vh; padding: .35vh 1.9vh .35vh 1vw; border-radius: .3vh; background: var(--c, var(--off)); isolation: isolate; white-space: nowrap; --tip: 1.3vh; clip-path: polygon(0 0, calc(100% - var(--tip)) 0, 100% 50%, calc(100% - var(--tip)) 100%, 0 100%); }
+.job::before { content: ""; position: absolute; inset: 1px; z-index: -1; border-radius: .25vh; background: var(--tile); clip-path: polygon(0 0, calc(100% - var(--tip) + .5px) 0, 100% 50%, calc(100% - var(--tip) + .5px) 100%, 0 100%); }
+.job.ok, .job.skipped { color: var(--dim); }
+.job.cur { color: var(--text); }
+.job.running { color: var(--text); font-weight: 700; }
+.job.running::after { content: ""; position: absolute; inset: 0; background: linear-gradient(90deg, transparent, rgba(246, 207, 91, .22), transparent); transform: translateX(-100%); animation: sweep 2.2s ease-in-out infinite; }
+@keyframes sweep { to { transform: translateX(100%); } }
+.job b { font-weight: 400; color: var(--run); font-family: var(--mono); font-size: 2.2vh; }
+
+/* right column */
+.side { grid-column: 2; grid-row: 3; background: var(--board-deep); padding: 1.6vh 2.2vw 1vh; display: flex; flex-direction: column; gap: 2.2vh; min-height: 0; overflow: hidden; }
+.side h2 { font-size: 2.6vh; font-weight: 400; color: var(--dim); margin-bottom: .6vh; }
+.row { display: flex; align-items: center; gap: .9vw; font-size: 3vh; padding: .45vh 0; min-width: 0; }
+.row .sig { width: 1.8vh; height: 1.8vh; flex: none; }
+/* runner name: a name ending in digits is cut in the middle, its number stays (.t); others end in "…". Name and right text shrink
+   together, but neither below its floor (inline min-width): ~12 letters of name, ~7 of "idle"/"running …" */
+.row .n { display: flex; flex: 0 1 auto; font-weight: 700; white-space: nowrap; min-width: 0; }
+.row .n .h { white-space: pre; overflow: hidden; text-overflow: ellipsis; min-width: 0; }
+.row .n .t { flex: none; white-space: pre; }
+.row.more .w { margin-left: 0; font-size: 2.4vh; }
+.row .w { margin-left: auto; color: var(--dim); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; flex: 0 1 auto; text-align: right; }
+.row.offline .w { color: var(--fail); font-weight: 700; }
+.row.busy .w { color: var(--run); }
+.side > section { flex: none; }
+/* this device's gitlab-runner, from its metrics endpoint (runner_metrics); hidden when not configured */
+.local { font-size: 2.4vh; color: var(--dim); margin-bottom: .4vh; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.local.busy { color: var(--run); } .local.down { color: var(--fail); font-weight: 700; }
+/* the chart takes the rest of the column; never under 14vh (then fitSide collapses runners) */
+.side > .chart { flex: 1 1 auto; display: flex; flex-direction: column; }
+.chart .plot { position: relative; flex: 1 1 0; min-height: 14vh; }
+.chart svg { position: absolute; inset: 0; display: block; width: 100%; height: 100%; }
+/* scale marks: battery on the left edge, temperature on the right; both scales share the three lines */
+.chart .tick { position: absolute; font-size: 1.7vh; line-height: 1; color: var(--dim); opacity: .8; padding: .3vh .4vw; pointer-events: none; }
+.chart .tick.l { left: 0; } .chart .tick.r { right: 0; }
+.chart .tick.y0 { top: 0; } .chart .tick.y1 { top: 50%; transform: translateY(-100%); } .chart .tick.y2 { bottom: 0; }
+.legend { display: flex; gap: 1.4vw; font-size: 2.2vh; color: var(--dim); margin-top: .5vh; }
+.legend i { display: inline-block; width: 1.8vh; height: .5vh; vertical-align: middle; margin-right: .3vw; }
+
+footer { grid-column: 1 / -1; display: flex; gap: 2vw; padding: .9vh 2.4vw; font-size: 2.2vh; color: var(--dim); background: var(--board-deep); }
+footer .err { color: var(--fail); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+footer .demo { color: var(--queue); }
+.empty { font-size: 3.4vh; color: var(--dim); margin: auto 0; }
+
+@media (prefers-reduced-motion: reduce) { .running .sig, .job.running::after { animation: none; } }
+@media (orientation: portrait) {
+  body { grid-template-columns: 1fr; grid-template-rows: auto auto 1fr auto auto; }
+  .board, .side { grid-column: 1; grid-row: auto; } .stats { flex-wrap: wrap; row-gap: .6vh; }
+  .top .flap i { font-size: 4.4vh; width: 3.3vh; }
+  .mk { width: 5.6vh; height: 5.6vh; }
+}
+</style>
+</head>
+<body>
+<header class="top" id="top"></header>
+<div class="stats" id="stats"></div>
+<main class="board" id="board"></main>
+<aside class="side">
+  <section id="fleet"></section>
+  <section class="chart" id="chart"></section>
+</aside>
+<footer id="foot"></footer>
+<script>
+const UI_VERSION = "__UI_VERSION__";
+// The logo is assets/logo.svg, served by server.py at /logo.svg (MINIRUNNER_LOGO overrides the path).
+// Swap the file to rebrand; keep class="mk" so it gets the same size.
+const MK_LOGO = `<img class="mk" src="/logo.svg" alt="Mission Kit">`;
+const $ = id => document.getElementById(id);
+// the state vocabulary in one place: board label, job mark and role of each state the server sends.
+// Roles: run, queue, hold (waiting on a person: manual), timer (scheduled), fail, done (jobs and pipelines);
+// offline, busy, idle (runners). `live` is the word a live pipeline shows when its jobs are in that state.
+// WORD, JOB_MARK, the live words, the current job, the live test, the stalled queue and the runner signal
+// all come from here.
+const VOCAB = {
+  ok:        {word: "PASSED",    mark: "✓",        role: "done"},
+  failed:    {word: "FAILED",    mark: "✗",        role: "fail"},
+  running:   {word: "RUNNING",                     role: "run",   live: "RUNNING"},
+  queued:    {word: "QUEUED",    mark: "queued",   role: "queue", live: "WAITING"},
+  manual:    {word: "MANUAL",    mark: "manual",   role: "hold",  live: "ON HOLD"},
+  canceled:  {word: "CANCELED",  mark: "canceled", role: "done"},
+  skipped:   {word: "SKIPPED",   mark: "skipped",  role: "done"},
+  scheduled: {word: "SCHEDULED",                   role: "timer"},
+  offline:   {role: "offline"},
+  busy:      {role: "busy"},
+  idle:      {role: "idle"},
+};
+const role = s => VOCAB[s]?.role;
+const vocabBy = f => Object.fromEntries(Object.entries(VOCAB).filter(([, v]) => v[f]).map(([k, v]) => [k, v[f]]));
+// what is happening now, most urgent first: a job running, a job waiting for a runner, a job waiting on a person
+const LIVE_ROLES = ["run", "queue", "hold"];
+// a pipeline is live (on the top, with a job strip) while something runs, waits for a runner or waits on a
+// person (the server sends "manual" for a pipeline blocked only by manual jobs)
+const isLive = p => !!VOCAB[p.state]?.live;
+const jobsOf = p => (p.stages || []).flatMap(sg => sg.jobs || []);
+// the state a live pipeline is really in, read from its jobs: any running = running; else any waiting for a
+// runner = queued; else any manual = manual. A pipeline held by a person stays held unless a job runs
+// (its later jobs come as "created" = queued). No jobs (stages: []) or none pending: its own state.
+function liveState(p) {
+  const jobs = jobsOf(p);
+  const first = r => jobs.find(j => role(j.state) === r);
+  if (first("run")) return first("run").state;
+  if (role(p.state) === "hold") return p.state;
+  for (const r of LIVE_ROLES) if (first(r)) return first(r).state;
+  return p.state;
+}
+// state shown for a pipeline: derived from its jobs while live, else what the server says
+const shownState = p => isLive(p) ? liveState(p) : p.state;
+const liveRank = p => LIVE_ROLES.indexOf(role(liveState(p)));
+// a queued job a runner could take now. The server sends ready: false for jobs still behind an earlier stage,
+// their needs or a lock (GitLab created/waiting_for_resource/preparing): they show in the strip as "pending"
+// but are not the queue. No `ready` key (older shapes) counts as ready, like logic.waiting_for_runner.
+const isReady = j => role(j.state) === "queue" && j.ready !== false;
+// how long a live pipeline has been waiting for a runner: its oldest ready job (queued_since = when it became
+// ready), at the browser's now
+function waitSecs(p, st) {
+  const since = jobsOf(p).filter(isReady).map(j => Date.parse(j.queued_since)).filter(Number.isFinite);
+  if (!since.length || !st.updated) return null;
+  const now = Math.max(st.updated, Date.now() / 1000);
+  return Math.max(0, Math.round(now - Math.min(...since) / 1000));
+}
+// fixed list of states that may become a CSS class; anything else the forge sends becomes "other".
+// Kept as a literal next to VOCAB (tests/test_pollers.py parses it); it must list VOCAB's keys.
+const STATES = new Set(["ok", "failed", "running", "queued", "canceled", "manual", "skipped", "scheduled", "offline", "busy", "idle"]);
+const cls = s => STATES.has(s) ? s.replace(/\s+/g, "-") : "other";
+const esc = s => String(s ?? "").replace(/[&<>"]/g, c => ({"&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;"}[c]));
+const short = p => String(p || "").split("/").pop();
+const dur = s => s == null ? "" : s < 60 ? `${s}s` : s < 3600 ? `${Math.round(s / 60)} min` : `${Math.floor(s / 3600)} h ${Math.round(s % 3600 / 60)} min`;
+const age = s => s == null ? "" : s < 3600 ? `${Math.max(1, Math.round(s / 60))} min ago` : s < 86400 ? `${Math.round(s / 3600)} h ago` : `${Math.round(s / 86400)} d ago`;
+const lvl = (v, warn, bad) => v == null ? "" : v >= bad ? "bad" : v >= warn ? "warn" : "";
+// split-flap: when a tile's text changes, each letter cycles through the alphabet to the new one, like airport boards
+const ALPHA = " ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789";
+const prevFlap = {};
+const flap = (text, n, key) => {
+  const chars = [...String(text).toUpperCase().padEnd(n ?? 0).slice(0, n ?? 99)];
+  const from = key != null ? prevFlap[key] : undefined;
+  if (key != null) prevFlap[key] = chars.join("");
+  return `<span class="flap">${chars.map((ch, i) => {
+    const f = from === undefined ? ch : (from[i] ?? " ");
+    const show = f === ch ? ch : f;
+    const data = f === ch ? "" : ` data-from="${esc(f)}" data-to="${esc(ch)}"`;
+    return show === " " ? `<i class="sp"${data}>&nbsp;</i>` : `<i${data}>${esc(show)}</i>`;
+  }).join("")}</span>`;
+};
+const REDUCED = matchMedia("(prefers-reduced-motion: reduce)").matches;
+function animateFlaps() {
+  document.querySelectorAll(".flap i[data-to]").forEach(el => {
+    const to = el.dataset.to, idx = [...el.parentNode.children].indexOf(el);
+    let k = ALPHA.indexOf(el.dataset.from), end = ALPHA.indexOf(to);
+    const put = ch => { el.classList.toggle("sp", ch === " "); el.innerHTML = ch === " " ? "&nbsp;" : esc(ch); };
+    el.removeAttribute("data-to");
+    if (REDUCED || k < 0 || end < 0) { put(to); return; }
+    const step = () => {
+      k = (k + 1) % ALPHA.length;
+      put(ALPHA[k]);
+      el.classList.remove("flip"); void el.offsetWidth; el.classList.add("flip");
+      if (k !== end) setTimeout(step, 45);
+    };
+    setTimeout(step, idx * 70);
+  });
+}
+// state labels in the forges' standard vocabulary (GitLab/GitHub); LIVE_WORD for a live pipeline
+const WORD = vocabBy("word"), LIVE_WORD = vocabBy("live");
+const wordOf = p => (isLive(p) ? LIVE_WORD[liveState(p)] : WORD[p.state]) || String(p.state || "").toUpperCase();
+// the status flap is as wide as the longest label: nothing gets cut and the column stays aligned
+const STATUS_W = Math.max(...[...Object.values(WORD), ...Object.values(LIVE_WORD)].map(w => w.length));
+// the top only says IDLE or a live word: as wide as the longest of those, the rest of the line is the sub-line
+const TOP_W = Math.max("IDLE".length, ...Object.values(LIVE_WORD).map(w => w.length));
+
+function renderTop(st) {
+  // the top is live only: what is happening now; at rest, IDLE. Recent results are already on the board.
+  // A run with a job running comes first, then one waiting for a runner, then one waiting on a person.
+  const live = (st.pipelines || []).filter(isLive);
+  const cur = live.reduce((a, p) => a && liveRank(a) <= liveRank(p) ? a : p, null);
+  let word = "IDLE", sub = "waiting for the next pipeline", mode = "idle";
+  if (cur) {
+    const s = liveState(cur), r = role(s), jobs = jobsOf(cur);
+    word = LIVE_WORD[s]; mode = cls(s);
+    const doing = r === "run" ? [jobs.filter(j => role(j.state) === "run").map(j => j.name).join(", "), cur.secs != null ? dur(cur.secs) : ""]
+      : r === "queue" ? [jobs.some(isReady) ? "waiting for a runner" : "next jobs pending", dur(waitSecs(cur, st) ?? cur.secs)]
+      : [jobs.find(j => role(j.state) === "hold") ? `on hold: ${jobs.find(j => role(j.state) === "hold").name} (manual)` : "on hold (manual)"];
+    sub = [`${short(cur.project)} on ${cur.ref}`, ...doing,
+           live.length > 1 ? `+${live.length - 1} more` : ""].filter(Boolean).join(" · ");
+  }
+  const clock = new Date().toLocaleTimeString("en-GB", {hour: "2-digit", minute: "2-digit"});
+  $("top").className = `top ${mode}`;
+  $("top").innerHTML = `${MK_LOGO}<div class="mid">${flap(word, TOP_W, "top")}${sub ? `<span class="sub">${esc(sub)}</span>` : ""}</div><div class="clock"><b>${clock}</b></div>`;
+
+  const q = st.queue || {}, fleet = st.fleet || [], d = st.device || {};
+  const online = fleet.filter(f => role(f.status) !== "offline").length;
+  // stalled queue: jobs waiting over 3 min while every online runner sits idle (no runner data, no claim)
+  const stalled = q.count > 0 && q.oldest_secs > 180 && fleet.length > 0 && fleet.every(f => role(f.status) !== "busy");
+  $("stats").innerHTML = [
+    stalled ? [q.count, `queued, no runner picking up for ${dur(q.oldest_secs)}`, "bad alert"]
+      : [q.count ?? 0, q.count ? `queued, oldest ${age(q.oldest_secs)}` : "queued", q.oldest_secs > 600 ? "bad" : q.count ? "warn" : ""],
+    [`${online} of ${fleet.length}`, "runners online", online < fleet.length ? "bad" : ""],
+    [d.battery != null ? `${d.battery}%` : "–", d.plugged === false ? "battery, unplugged" : "battery", d.plugged === false ? "warn" : ""],
+    [d.temp != null ? `${Math.round(d.temp)}°` : "–", "temperature", lvl(d.temp, 40, 45)],
+    [d.cpu_pct != null ? `${d.cpu_pct}%` : "–", "CPU", lvl(d.cpu_pct, 75, 95)],
+    [d.mem_used_pct != null ? `${d.mem_used_pct}%` : "–", "memory", lvl(d.mem_used_pct, 80, 92)],
+  ].map(([v, l, c]) => `<div class="stat ${c}"><b>${esc(v)}</b><span>${esc(l)}</span></div>`).join("");
+}
+
+const JOB_MARK = vocabBy("mark");
+// a queued job not yet ready for a runner (the next steps) reads "pending"; a ready one "queued"
+const mark = j => role(j.state) === "queue" && !isReady(j) ? "pending" : JOB_MARK[j.state];
+const pipeKey = p => `${p.forge}:${p.project}:${p.id}`;
+// the job the queue is at: the first running; else the first waiting for a runner; else the first waiting
+// on a person (manual); else the last one that finished. `order` puts the pipeline's live role first, so a
+// held pipeline points at its manual job, not at the "created" jobs behind it.
+function currentJob(jobs, order = LIVE_ROLES) {
+  for (const r of order) {
+    // waiting: a job a runner can take now beats one still pending behind it
+    const i = r === "queue" && jobs.some(isReady) ? jobs.findIndex(isReady) : jobs.findIndex(j => role(j.state) === r);
+    if (i >= 0) return i;
+  }
+  for (let i = jobs.length - 1; i >= 0; i--) if (role(jobs[i].state) === "done" || role(jobs[i].state) === "fail") return i;
+  return 0;
+}
+function stripHtml(p, drift) {
+  const stages = (p.stages || []).filter(sg => (sg.jobs || []).length);
+  const jobs = stages.flatMap(sg => sg.jobs);
+  if (!jobs.length) return "";
+  const lr = role(liveState(p));
+  const cur = jobs[currentJob(jobs, [lr, ...LIVE_ROLES.filter(x => x !== lr)])];
+  return `<div class="lane" data-key="${esc(pipeKey(p))}"><div class="strip">${stages.map(sg => `<div class="stg"><span>${esc(sg.name)}</span>${
+    sg.jobs.map(j => `<span class="job ${cls(j.state)}${j === cur ? " cur" : ""}">${esc(j.name)}${
+      role(j.state) === "run" ? `<b>${dur(Math.round((j.secs || 0) + drift))}</b>` : mark(j) ? ` <small>${mark(j)}</small>` : ""
+    }</span>`).join("")}</div>`).join("")}</div></div>`;
+}
+
+// FLIP: render() rebuilds the board every tick, so each strip's last offset and mask stops are kept by
+// pipeline (forge:project:id). The new strip starts where the old one was and slides to its new place.
+const stripAt = new Map();
+const SLIDE = ".8s ease";
+function layoutStrips(animate) {
+  const fade = innerWidth * 0.05;
+  document.querySelectorAll(".lane").forEach(lane => {
+    const track = lane.firstElementChild, jobs = [...track.querySelectorAll(".job")];
+    const ci = jobs.findIndex(j => j.classList.contains("cur"));
+    if (ci < 0) return;
+    // positions relative to the strip: independent of its current translate
+    const W = lane.clientWidth, t0 = track.getBoundingClientRect().left;
+    const box = jobs.map(j => { const r = j.getBoundingClientRect(); return [r.left - t0, r.right - t0]; });
+    const x = Math.round(W / 2 - (box[ci][0] + box[ci][1]) / 2);
+    const l = i => box[i][0] + x, r = i => W - (box[i][1] + x);  // distance from the left / right lane edge
+    // one side of the window, in distance from that edge: opaque from the 2nd neighbour (far); if the fade
+    // would run past the edge, pull it in, never past the immediate neighbour (near). No fade only when
+    // nothing lies beyond the window and the strip ends inside the lane.
+    const side = (beyond, far, near) => {
+      if (!beyond) return [-1, -1];
+      const b = Math.max(0, Math.min(Math.max(far, fade), near));
+      return [Math.max(0, b - fade), b];
+    };
+    const last = jobs.length - 1, lo = Math.max(0, ci - 2), hi = Math.min(last, ci + 2);
+    const [la, lb] = side(lo > 0 || x < 0, l(lo), l(Math.max(0, ci - 1)));
+    const [ra, rb] = side(hi < last || x + track.offsetWidth > W, r(hi), r(Math.min(last, ci + 1)));
+    const m = [la, lb, W - rb, W - ra];
+    const put = (x, m) => {
+      track.style.transform = `translateX(${x}px)`;
+      ["--ma", "--mb", "--mc", "--md"].forEach((v, i) => lane.style.setProperty(v, `${m[i].toFixed(1)}px`));
+    };
+    const key = lane.dataset.key, was = stripAt.get(key);
+    track.style.transition = lane.style.transition = "none";
+    if (animate && was && !REDUCED && (was.x !== x || was.m.some((v, i) => Math.abs(v - m[i]) > .5))) {
+      put(was.x, was.m);
+      void lane.offsetWidth;  // commit the old place before turning the transition on
+      track.style.transition = `transform ${SLIDE}`;
+      lane.style.transition = ["--ma", "--mb", "--mc", "--md"].map(v => `${v} ${SLIDE}`).join(", ");
+    }
+    put(x, m);
+    stripAt.set(key, {x, m});
+  });
+}
+// a new size changes what fits: lay the last state out again, without sliding
+addEventListener("resize", () => lastState ? render(lastState, false) : layoutStrips(false));
+
+function renderBoard(st) {
+  const drift = st.updated ? Math.max(0, Date.now() / 1000 - st.updated) : 0;
+  // every run, in server order (newest first); fitBoard() then trims to the height. A red main/staging inside
+  // the alarm window is pinned: it stays on the board, even behind newer feature pushes
+  const all = st.pipelines || [];
+  const red = new Set(((st.alarm || {}).items || []).map(a => a.key));
+  const isRed = p => red.has(pipeKey(p));
+  const rows = all.map(p => {
+    const live = isLive(p), s = shownState(p), r = live ? role(s) : null;
+    const t = p.trend || {};
+    // the last dot is this run: while live, it shows the state read from the jobs, not the server's
+    const dots = (t.dots || []).map((d, i, a) => live && i === a.length - 1 ? [s, " now"] : [d, ""]);
+    const hist = dots.map(([d, now]) => `<i class="${cls(d)}${now}" title="${esc(d)}"></i>`).join("");
+    // "slow" and the elapsed time only while a job really runs; waiting: for how long; on hold: what is left
+    const slow = t.slow && (!live || r === "run");
+    const held = jobsOf(p).filter(j => role(j.state) === "hold").length;
+    const how = r === "queue" ? (waitSecs(p, st) != null ? `waiting ${dur(waitSecs(p, st))}` : p.secs != null ? dur(p.secs) : "")
+      : r === "hold" ? (held ? `${held} manual` : "manual")
+      : [p.secs != null ? dur(p.secs) : "", t.median_secs ? `usually ${dur(t.median_secs)}` : ""].filter(Boolean).join(", ");
+    return `<section class="train ${cls(s)}" data-key="${esc(pipeKey(p))}"${isRed(p) ? " data-pinned" : ""}${role(p.state) === "fail" ? " data-fail" : ""}>
+      <i class="sig"></i>
+      <div class="name"><b>${esc(short(p.project))}</b><span>${esc(p.ref)}${p.workflow ? `, ${esc(p.workflow)}` : ""}</span></div>
+      <div class="status">${flap(wordOf(p), STATUS_W, `t:${p.forge}:${p.project}:${p.ref}`)}<small>${slow ? `<em>slow</em>, ` : ""}${esc(how)}</small></div>
+      <div class="hist">${hist}</div>
+      ${live ? stripHtml(p, drift) : ""}
+    </section>`;
+  }).join("");
+  $("board").innerHTML = rows || `<p class="empty">No pipelines yet. Add your forges to config.json on the phone.</p>`;
+}
+
+function fitBoard() {
+  // no card is ever cut: while the board overflows, the lowest-priority card leaves and a last line says
+  // "+N more · X failed" (it is in the DOM while measuring, it takes height too). Priority: pinned first,
+  // then the rest newest to oldest; a pinned card leaves only when no other is left. Display order stays.
+  const board = $("board"), trains = [...board.querySelectorAll(".train")];
+  const floor = () => board.getBoundingClientRect().bottom - parseFloat(getComputedStyle(board).paddingBottom);
+  const spills = () => board.lastElementChild && board.lastElementChild.getBoundingClientRect().bottom > floor() + 0.5;
+  const pinned = t => t.hasAttribute("data-pinned");
+  const out = [...trains.filter(t => !pinned(t)).reverse(), ...trains.filter(pinned).reverse()];
+  const gone = [];
+  if (spills()) {
+    const line = document.createElement("p");
+    line.className = "more";
+    board.append(line);
+    const label = n => {
+      const x = gone.filter(t => t.hasAttribute("data-fail")).length;
+      line.innerHTML = `+${n} more${x ? ` · <em>${x} failed</em>` : ""}`;
+    };
+    label(1);
+    while (spills() && out.length > 1) { const t = out.shift(); t.remove(); gone.push(t); label(gone.length); }
+    if (!gone.length) line.remove();  // a lone card that does not fit: nothing hidden, no line
+  }
+  // a run that left the screen starts its strip fresh when it comes back
+  const shown = new Set([...board.querySelectorAll(".train")].map(t => t.dataset.key));
+  for (const k of stripAt.keys()) if (!shown.has(k)) stripAt.delete(k);
+}
+
+// this device's gitlab-runner, read from its Prometheus metrics (runner_metrics in config.json): a job count,
+// idle, or unreachable. null when runner_metrics is not configured, so the line never shows a false "down".
+function localRunner(r) {
+  if (!r || !r.configured) return null;
+  const who = r.name ? `${r.name} (this device)` : "this device";
+  if (!r.up) return {text: `${who}: runner metrics unreachable`, cls: "down"};
+  const n = r.running || 0;
+  return {text: `${who}: ${n ? `${n} ${n === 1 ? "job" : "jobs"} running` : "idle"}`, cls: n ? "busy" : "idle"};
+}
+
+function renderSide(st) {
+  const fleet = st.fleet || [];
+  const lr = localRunner(st.runner);
+  const local = lr ? `<p class="local ${lr.cls}">${esc(lr.text)}</p>` : "";
+  const what = f => role(f.status) === "offline" ? "offline" : role(f.status) === "busy" ? (f.job ? `running ${f.job}` : "busy") : "idle";
+  const sig = f => role(f.status) === "offline" ? "failed" : role(f.status) === "busy" ? "running" : "ok";
+  // a long name ending in digits is cut in the middle so its number (up to 6 trailing digits, e.g. the GitHub
+  // runner id) always shows; any other name is cut at the end ("shared-runner-…")
+  const name = n => {
+    const c = [...String(n ?? "")], digits = (String(n ?? "").match(/\d+$/) || [""])[0].length;
+    const cut = c.length > 12 && digits ? c.length - Math.min(digits, 6) : c.length;
+    return `<span class="n" style="min-width:${Math.min(c.length, 12)}ch" title="${esc(n)}"><span class="h">${esc(c.slice(0, cut).join(""))}</span>${
+      cut < c.length ? `<span class="t">${esc(c.slice(cut).join(""))}</span>` : ""}</span>`;
+  };
+  $("fleet").innerHTML = fleet.length || lr ? `<h2>Runners</h2>` + local + fleet.map(f =>
+    `<div class="row ${cls(f.status)} ${sig(f)}"><i class="sig"></i>${name(f.name)}<span class="w" style="min-width:${Math.min([...what(f)].length, 7)}ch">${esc(what(f))}</span></div>`).join("") : "";
+  renderChart(st.device_history || []);
+}
+
+function renderChart(h) {
+  if (h.length < 2) { $("chart").innerHTML = `<h2>Phone, last 24 h</h2><p class="legend">The chart shows up after 10 minutes of samples.</p>`; return; }
+  const W = 400, H = 100, now = Date.now() / 1000, x = t => W * (1 - (now - t) / 86400);
+  const yT = v => H - H * Math.min(1, Math.max(0, (v - 20) / 30));  // 20° to 50°
+  const yB = v => H - H * v / 100;
+  const temp = h.filter(s => s.temp != null).map(s => `${x(s.t).toFixed(1)},${yT(s.temp).toFixed(1)}`).join(" ");
+  const bat = h.filter(s => s.battery != null);
+  const area = bat.length ? `M${x(bat[0].t).toFixed(1)},${H} ` + bat.map(s => `L${x(s.t).toFixed(1)},${yB(s.battery).toFixed(1)}`).join(" ") + ` L${x(bat.at(-1).t).toFixed(1)},${H}Z` : "";
+  $("chart").innerHTML = `<h2>Phone, last 24 h</h2>
+    <div class="plot"><svg viewBox="0 0 ${W} ${H}" preserveAspectRatio="none" role="img" aria-label="Temperature and battery over the last 24 hours">
+      ${[0, H / 2, H].map(y => `<line x1="0" x2="${W}" y1="${y}" y2="${y}" stroke="var(--dim)" stroke-opacity=".28" stroke-width="1" vector-effect="non-scaling-stroke"/>`).join("")}
+      <line x1="0" x2="${W}" y1="${yT(40)}" y2="${yT(40)}" stroke="var(--queue)" stroke-width="1" stroke-dasharray="4 4" vector-effect="non-scaling-stroke"/>
+      <path d="${area}" fill="var(--ok)" opacity=".16"/>
+      <polyline points="${temp}" fill="none" stroke="var(--flap)" stroke-width="2" vector-effect="non-scaling-stroke"/>
+    </svg>${[["100%", "50°"], ["50%", "35°"], ["0%", "20°"]].map(([b, t], i) =>
+      `<span class="tick l y${i}">${b}</span><span class="tick r y${i}">${t}</span>`).join("")}</div>
+    <div class="legend"><span><i style="background:var(--flap)"></i>temperature</span><span><i style="background:var(--ok);opacity:.5"></i>battery</span><span><i style="background:var(--queue)"></i>40°</span></div>`;
+}
+
+function fitSide() {
+  // the chart is never cut: if the column overflows, the last runners (idle ones come last) become "+N more"
+  const side = document.querySelector(".side"), box = $("fleet");
+  const floor = () => side.getBoundingClientRect().bottom - parseFloat(getComputedStyle(side).paddingBottom);
+  const spills = () => $("chart").getBoundingClientRect().bottom > floor() + 0.5;
+  let cut = 0;
+  while (spills() && box.querySelectorAll(".row:not(.more)").length > 1) {
+    box.querySelector(".more")?.remove();
+    [...box.querySelectorAll(".row")].at(-1).remove();
+    cut++;
+    box.insertAdjacentHTML("beforeend", `<div class="row more"><span class="w">+${cut} more ${cut === 1 ? "runner" : "runners"}</span></div>`);
+  }
+}
+
+let lastState = null;
+function render(st, animate = true) {
+  if (st.ui_version && UI_VERSION.indexOf("__") !== 0 && st.ui_version !== UI_VERSION) { location.reload(); return; }
+  lastState = st;
+  renderTop(st); renderBoard(st); renderSide(st); animateFlaps();
+  const a = st.updated ? Math.round(Date.now() / 1000 - st.updated) : null;
+  $("foot").innerHTML = [
+    st.demo ? `<span class="demo">Sample data: config.json not found</span>` : "",
+    a != null ? `<span>Updated ${a}s ago</span>` : "",
+    ...(st.errors || []).map(e => `<span class="err">${esc(e)}</span>`),
+  ].join("");
+  fitBoard();  // after the footer (it takes height too), before the strips are centred
+  fitSide();
+  layoutStrips(animate);
+}
+
+async function tick() {
+  try { render(await (await fetch("/api/state", {cache: "no-store"})).json()); }
+  catch (e) { $("foot").innerHTML = `<span class="err">The board server is not responding. Run board-ctl.sh restart in Termux.</span>`; }
+}
+tick(); setInterval(tick, 10000);
+// keep the screen on while the board is open (localhost is a secure context)
+async function keepAwake() { try { await navigator.wakeLock?.request("screen"); } catch (e) {} }
+keepAwake(); document.addEventListener("visibilitychange", () => document.visibilityState === "visible" && keepAwake());
+</script>
+</body>
+</html>

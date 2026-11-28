@@ -1,0 +1,14 @@
+# local config and secrets
+config.json
+mini-runner.env
+.env
+# runtime files of the control scripts and the board
+run/
+*.pid
+*.lock
+*.log
+*.log.*
+*.out
+# python
+__pycache__/
+*.pyc

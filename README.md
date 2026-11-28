@@ -1,0 +1,264 @@
+# Mini Runner
+
+**A Mission Kit recipe.** Turn the Android phone in your drawer into a self-hosted CI runner for GitLab and
+GitHub Actions, with a departures-board status page that shows your pipelines live on the phone's own screen.
+
+![The job strip sliding from job to job as the pipeline advances](docs/screenshots/queue-moving.gif)
+
+`UPPER_SNAKE` names in this README are placeholders you fill in for your own setup. Every name in the
+screenshots and examples (`acme/*`, `gitlab.example.com`, `phone-runner`, `build-box`) is fake.
+
+## Problem
+
+Hosted CI minutes cost money, and private repos burn through free tiers fast. Lint, unit tests and small
+builds don't need a cloud VM. A recent phone has 8 ARM cores and 6-8 GB of RAM, and it sits idle in a drawer.
+
+Phones are hostile hosts, though. You usually can't root them. Android kills background processes. The
+official runners are built for glibc Linux, not Android. And you can't see what the runner is doing without
+a laptop.
+
+Mini Runner covers that gap. It runs the official GitLab and GitHub runners on a phone without root, with
+guards that keep CI jobs away from the phone's secrets, and a board on the phone that tells you what is
+running, what is stuck and what broke.
+
+## Proven setup
+
+| | |
+|---|---|
+| Device | Samsung Galaxy A17 5G (Exynos 1330, 8 cores, about 7 GB RAM visible), arm64 |
+| Android | Android 16 / One UI 8.5. The bootloader **cannot** be unlocked (One UI 8 removed OEM unlock): no root, no native Linux |
+| Userland | [Termux](https://termux.dev) + Termux:Boot + Termux:API, all from F-Droid or all from the Termux GitHub releases, never mixed. Which of the two sources the proven device used is **to be confirmed** |
+| Linux | `proot-distro` Ubuntu inside Termux |
+| Access | Termux `sshd` on port 8022 (the Termux default), key-only, reachable only over a private overlay network (`OVERLAY_NET`: Tailscale, WireGuard, ZeroTier...) |
+| Running since | 2026-11-25 |
+
+**Why Termux + proot.** Without root you can't run a real Linux or containers. The official `gitlab-runner`
+and GitHub `actions-runner` binaries are built for glibc Linux and won't start on Android's bionic linker
+(the static gitlab-runner binary fails with `unexpected e_type: 2`). `proot-distro` runs a glibc Ubuntu
+userland under ptrace, with no root, so both official runners work unchanged. The cost is ptrace overhead
+on every syscall (see Known limits).
+
+**What exactly was proven.** The device runs the private predecessor of the code in this repo. The public
+version renames the state vocabulary, config keys and environment variables to English and fixes four bugs
+(listed under Board). Those changes are covered by unit tests, not yet by a soak on a device.
+
+## What runs
+
+| Component | Where | Details |
+|---|---|---|
+| sshd | Termux | Port 8022, public keys only, reachable over the overlay network only. `adb` over USB is for the first bootstrap only. |
+| GitLab runner | proot Ubuntu, `shell` executor | Official arm64 binary. Tag `android-arm64` (`RUNNER_TAG`), `run_untagged = false`, `concurrent = 1`. Optional Prometheus metrics on `127.0.0.1:9252`, shown on the board. |
+| GitHub Actions runner(s) | proot Ubuntu | Official `linux-arm64` actions-runner, one checkout and one process per repo, label `android-arm64` (`GH_RUNNER_LABELS`), `RUNNER_ALLOW_RUNASROOT=1` (the proot user is "root"). |
+| Board | Termux (not proot) | `board/server.py`, Python stdlib only, plus one `index.html`. Listens on `127.0.0.1:8378` only. Polls the forges with read-only tokens and reads device health from Termux:API. Open it in the phone's browser and add it to the home screen (fullscreen, landscape). |
+| Boot | Termux:Boot | `scripts/termux-boot/00-mini-runner`: `termux-wake-lock`, then sshd, the runners and the board; restarts sshd once the overlay address is up. |
+| Control scripts | Termux | `scripts/runner-ctl.sh`, `scripts/gh-runners-ctl.sh`, `board/board-ctl.sh`: `start` / `stop` / `restart` / `status` with pidfiles. Each refuses to start a second copy, serialises concurrent calls with a lock, and stops the whole process group. |
+
+## Guards
+
+- **Jobs can't see the phone's secrets.** Runners start with `proot-distro login --isolated`. A CI job sees
+  only the Ubuntu rootfs plus `/dev`, `/proc` and `/sys`, not the Termux home. Tested on the proven device: in
+  isolated mode a job could not read the board config, `~/.ssh/authorized_keys` or the sshd host keys.
+  Without `--isolated` it could read all three, including through `/proc/<pid>/root`. A CI job that proves
+  this on every install is not written yet (see Gaps).
+- **proot isolates by path; it is not a security boundary.** Jobs run with the same Android uid as Termux.
+  Only run code you trust, from repos you control.
+- **Never attach a self-hosted runner to a public repo.** A fork's pull request would run arbitrary code on
+  your phone, inside your network.
+- **Jobs reach the phone only when asked.** GitLab: `run_untagged = false`, so only jobs tagged
+  `android-arm64` run here. GitHub: only workflows with `runs-on: [self-hosted, android-arm64]`.
+- **Read-only board tokens.** GitLab `read_api`; GitHub fine-grained, read-only Actions (and optionally
+  Administration for the runner list). The config file is `chmod 600` and lives outside any repo. The board
+  can't change anything on a forge.
+- **Key-only SSH over a private overlay.** The board binds to loopback and is never exposed.
+- **Registration tokens are typed at a prompt.** Never in argv (shell history), never in a file in a repo,
+  never pasted into an agent chat.
+
+## Known limits
+
+- **ptrace overhead.** Syscall-heavy work is slower under proot. Node suites with tight per-test timeouts
+  fail: vitest's default 5 s timeout ran out on the phone where it passes on a laptop. Raise test timeouts
+  for this runner, or route only light jobs (lint, docs, small Python) to it.
+- **No container jobs.** No Docker, no dind, no `services:`, no `image:`. GitLab uses the `shell` executor,
+  and GitHub `container:` jobs don't work.
+- **One job at a time.** `concurrent = 1`. Each GitHub runner is its own process; together they share the
+  same CPU, RAM and heat.
+- **arm64 only.** Build steps that download x86-only tools fail.
+- **Android may kill processes.** The phantom process killer (Android 12+), battery optimization and OEM
+  task killers can stop runners at any time. A setup counts as working only after a **24 h soak** with no
+  manual restarts.
+- **Disk grows.** `actions-runner-*/_work` and the GitLab build dirs are never cleaned automatically.
+- **Not a sandbox, and never public repos.** proot isolates by path, not by user, and a public repo lets
+  strangers run code on the phone. See Guards.
+
+## How it fails (and how to see it)
+
+| Symptom | Where you see it | Usual cause and fix |
+|---|---|---|
+| A runner shows **offline** (red) | Board, Runners column | Process killed by Android, or the phone rebooted without Termux:Boot. `scripts/runner-ctl.sh restart` or `scripts/gh-runners-ctl.sh restart`. If it keeps happening, check the phantom process killer and battery optimization (below). The board learns runner status from the forges: GitHub needs the Administration read permission; GitLab shows offline runners only for runners the token can list (see `docs/config.md`). |
+| **"N queued, no runner picking up for X min"** (red) | Board, stats line | Jobs have waited over 3 min while every online runner is idle. Usually a tag or label mismatch, or a runner paused on the forge. |
+| `phone-runner (this device): runner metrics unreachable` | Board, Runners column | `runner_metrics` is set but the gitlab-runner metrics endpoint is down: the runner is not running, or `listen_address` is missing from its `config.toml`. |
+| Error lines in the footer | Board footer (up to 5, then "+N more errors") | A forge, project or repo failed to poll (bad token, 5xx, renamed project), or a broken `config.json` entry (`config: gitlab[N] ...`). The full list goes to `board.log`. |
+| "The board server is not responding" | Board footer | `server.py` is down. `board/board-ctl.sh restart`; read `board.out` for crashes before logging started. |
+| "Sample data: config.json not found" | Board footer | No config file; the board shows demo data. |
+| Jobs die mid-run, or processes vanish after a while | `runner.log`, `gh-<id>.log` | **Phantom process killer.** On Android 14+ turn on Developer options, "Disable child process restrictions". On 12-13 the usual workaround is `adb shell device_config put activity_manager max_phantom_processes 2147483647` plus `adb shell device_config set_sync_disabled_for_tests persistent`. Both are **to be confirmed** on a test device. Also set Termux battery usage to "Unrestricted". |
+| Battery or temperature trending badly | Board chart (24 h) and stats (amber at 40°, red at 45°) | Charging heat under sustained load. Use the phone's battery-protection charge limit (e.g. 80%) and keep it ventilated. |
+
+Logs and pidfiles live in `MINIRUNNER_RUN` (default `~/mini-runner/run`): `board.log` (rotates at 256 KB, one
+backup), `board.out` (raw stdout/stderr, truncated on each start), `runner.log`, `gh-<id>.log`.
+
+## Quick start
+
+**See the board first, on any computer** (Python 3.10+, nothing to install). Without a config file it shows
+sample data:
+
+```sh
+git clone https://github.com/mission-kit/mini-runner.git
+cd mini-runner
+python3 board/server.py        # then open http://127.0.0.1:8378/
+python3 -m unittest discover -s board/tests -t board
+```
+
+**Then the phone.** The steps below are a guided procedure, not shipped scripts: there is no installer,
+`doctor` or runner config template in this repo yet. Stop at each **HITL** step; it needs a human decision
+or a secret. The same steps, as a Mission Kit plan, are in [`plan-template.md`](plan-template.md).
+
+1. **Device check (HITL 1: device and no-root fallback).** Confirm arm64, the Android version and free
+   storage. If the bootloader can be unlocked and you want native Linux, this recipe isn't for you.
+   Otherwise continue with Termux + proot.
+2. **Termux apps.** Install Termux, Termux:Boot and Termux:API from one source (F-Droid or the Termux GitHub
+   releases, never mixed). Open Termux:Boot once so Android lets it run at boot.
+3. **Android survival.** Termux battery usage "Unrestricted"; phantom process killer off (see How it
+   fails); optional charge limit.
+4. **Base packages.** `pkg install git openssh python termux-api proot-distro`, then
+   `proot-distro install ubuntu`.
+5. **SSH over the overlay.** Join the phone to your overlay network. Put your public key in
+   `~/.ssh/authorized_keys` and set `PasswordAuthentication no` in `$PREFIX/etc/ssh/sshd_config`. To keep
+   sshd off the Wi-Fi LAN, the proven setup pins `ListenAddress` to loopback and the overlay address (e.g.
+   `100.64.0.5`), and the boot script restarts sshd once that address exists. A pinned address breaks if the
+   overlay hands out a new one; a setup that needs no pinned address is **to be confirmed**.
+6. **Runners inside proot.** In `proot-distro login ubuntu`, download the official arm64 `gitlab-runner` to
+   `/usr/local/bin/gitlab-runner`, and the `linux-arm64` actions-runner into `/root/actions-runner-<id>`, one
+   copy per repo. Verify each download against the checksum its project publishes.
+7. **Register the runners (HITL 2: one operator-issued token per forge).** Confirm first that no repo you
+   attach is public. GitLab: create the runner in the project or group settings with tag `android-arm64` and
+   "Run untagged jobs" off, then run `gitlab-runner register --url https://GITLAB_HOST --executor shell`
+   inside proot and paste the token at the prompt. In `/etc/gitlab-runner/config.toml` set `concurrent = 1`,
+   and `listen_address = "127.0.0.1:9252"` if you want the board's runner line. GitHub: in each
+   `/root/actions-runner-<id>`, run `./config.sh --url https://github.com/OWNER/REPO --labels android-arm64`
+   and paste the registration token at the prompt. The exact registration commands and prompts for current
+   runner versions are **to be confirmed**; follow each forge's runner docs where they differ.
+8. **Route jobs (HITL 3: which jobs and repos go to the phone).** GitLab: add `tags: [android-arm64]` to the
+   chosen jobs. GitHub: `runs-on: [self-hosted, android-arm64]`. Start with lint and unit tests, not
+   tight-timeout or container jobs. This changes CI for everyone on those repos, so agree on it first.
+9. **Control scripts and boot.** `git clone https://github.com/mission-kit/mini-runner.git
+   ~/mini-runner`, copy `scripts/mini-runner.env.example` to `~/mini-runner/mini-runner.env` and set
+   `GH_RUNNER_IDS` (and `OVERLAY_IP_PREFIX` if you pinned an overlay address), then copy
+   `scripts/termux-boot/00-mini-runner` to `~/.termux/boot/` and make it executable.
+10. **Board config (HITL 4: read-only tokens, installed by the operator).** Create
+    `~/.config/mini-runner/config.json` from `board/config.example.json`, `chmod 600`, with a GitLab
+    `read_api` token and a GitHub fine-grained read-only token. Every key is documented in
+    [`docs/config.md`](docs/config.md).
+11. **Start and look.** `~/mini-runner/board/board-ctl.sh start`, open `http://127.0.0.1:8378/` on the phone
+    and add it to the home screen.
+12. **Accept (HITL 5: 24 h soak).** Leave it plugged in for 24 h with real jobs routed to it. Suggested
+    acceptance (criteria **to be confirmed**): without touching it, the runners stayed online, jobs passed,
+    the temperature stayed under 45° and a reboot brought everything back. Until then the phone is not part
+    of your fleet.
+
+## Board
+
+![Running: a job on the phone, another on a build box](docs/screenshots/board-running-1920x1080.png)
+
+- **Departures board.** Each pipeline is a train: name, branch, split-flap status and the last 20 runs as
+  dots. The top line says what is happening now (RUNNING, WAITING, ON HOLD or IDLE), the elapsed time and how
+  many other pipelines are live.
+- **Job strip.** A live pipeline shows its jobs on one line, stages as separators; the strip slides to the
+  current job as the pipeline advances.
+- **State from the jobs, not the pipeline.** RUNNING only while a job runs, WAITING while jobs wait for a
+  runner, ON HOLD when only a manual job is left.
+- **The real queue.** The queue counts only jobs a runner could take **now** (GitLab `pending`, GitHub
+  `queued`), aged from when they became ready. Jobs behind an earlier stage, a `needs` or a lock show as
+  "pending" but don't count.
+- **Stalled-queue alert, pinned failures.** Jobs ready for over 3 min while every online runner is idle turn
+  the stats line red. A red main or staging from the last 36 h stays pinned; when the board overflows, the
+  oldest cards leave and a last line says "+N more · X failed".
+- **Runners column.** Every runner the forges report, plus any seen in job data, and a line for this
+  device's gitlab-runner when `runner_metrics` is set.
+- **Phone health.** Battery, plugged state, temperature, CPU (Termux's own processes) and memory, plus a 24 h
+  battery and temperature chart. A new failure on main or staging vibrates the phone once.
+
+| Waiting, stalled queue | On hold (manual) |
+|---|---|
+| ![Waiting](docs/screenshots/board-waiting-915x412-2x.png) | ![On hold](docs/screenshots/board-on-hold-915x412-2x.png) |
+| **Failure, runner offline, "+N more"** | **Idle** |
+| ![Failure](docs/screenshots/board-failure-915x412-2x.png) | ![Idle](docs/screenshots/board-idle-915x412-2x.png) |
+
+Screenshots use fake data and are regenerated with `python3 docs/screenshots/make_screenshots.py` (needs
+Chromium; ffmpeg for the GIF).
+
+**Fixed in the public version** (each with a test in `board/tests/test_fixes.py` or `test_ctl.py`):
+
+- The local runner metrics (`runner_metrics`) were fetched but never shown. They are now opt-in and shown in
+  the Runners column.
+- A `gitlab[]` entry without `url` blanked the whole board. A broken entry is now skipped with one error
+  line, and the rest of the board still shows.
+- GitLab runners needed an admin token to appear. Without admin, the board now falls back to the runners the
+  token's user can see.
+- The board control script had no double-start guard and killed one pid. It now uses a lock, checks the
+  pidfile, and stops the whole process group, like the runner scripts.
+
+## How Mission Kit fits
+
+Mission Kit is the agent harness this recipe was built with; the recipe itself runs without it. To let an
+agent walk you through the setup with the HITL stops above:
+
+```sh
+npx @dadado/agent-kit-cli@6.24.0 install     # in the repo where you keep your infra notes
+npx @dadado/agent-kit-cli@6.24.0 dashboard   # Mission Control guides readiness and onboarding
+```
+
+Then run `/start-project` with [`plan-template.md`](plan-template.md) as the payload. The kit version is
+pinned on purpose; nothing from the kit is vendored or forked here. Mission Kit is installed under its own
+license and is not redistributed by this repo. If the recipe hits a gap in the kit, file it as a kit Backlog
+item instead of patching the kit. This recipe predates Mission Kit's recurring-plan contract: it runs no
+scheduled plan, and its only automatic start is the Termux:Boot script you install yourself.
+
+## Trademark
+
+- The **code** in this repo is MIT-licensed (see `LICENSE`): use it, fork it, ship it.
+- The **Mission Kit** name and the **Mission Kit logo** (`assets/logo.svg`) are marks of Mission Kit and are
+  not covered by the MIT license. Forks and redistributions must not use them in a way that suggests
+  endorsement.
+- **To use your own image:** replace `assets/logo.svg` with any SVG (square works best), or point
+  `MINIRUNNER_LOGO` at another file. `board/server.py` serves it at `/logo.svg`, and `board/index.html`
+  shows it at the top left of the board (the `MK_LOGO` constant, `<img class="mk" src="/logo.svg">`). The
+  home-screen icon is `board/icon.svg` (served at `/icon.svg`, referenced by the web manifest). The page
+  title (`<title>` in `index.html`) and the manifest `name` (`/manifest.json` in `server.py`) hold the
+  product name.
+
+## Repository layout
+
+```
+board/           the board: server.py, logic.py, store.py, index.html, board-ctl.sh, tests/
+scripts/         runner-ctl.sh, gh-runners-ctl.sh, mini-runner.env.example, termux-boot/, hygiene-scan.sh
+docs/            config.md (every config key and variable), screenshots/
+assets/logo.svg  the Mission Kit logo (see Trademark)
+plan-template.md the setup as a Mission Kit plan for /start-project
+```
+
+## Gaps
+
+Not in this repo yet: an installer and uninstaller, a `doctor`, runner `config.toml` and `sshd_config`
+templates, checksum automation, a CI job that proves `--isolated` on each install, and disk cleanup for
+runner work dirs. Items marked **to be confirmed** above have not been verified on a second device.
+
+## Contributing and security
+
+Before you push, run `bash scripts/hygiene-scan.sh`. To also check for your own host, account and project
+names without committing them, list them in a file outside the repo and run
+`HYGIENE_DENYLIST=/path/to/denylist.txt bash scripts/hygiene-scan.sh`. See `SECURITY.md` for how to report a
+problem.
+
+## License
+
+MIT, see `LICENSE`. The Mission Kit name and logo are excluded (see Trademark).

@@ -1,0 +1,265 @@
+"""Pollers and the server loop, with the network replaced by a fake keyed by URL."""
+import json
+import re
+import shutil
+import subprocess
+import sys
+import tempfile
+import unittest
+import urllib.error
+from pathlib import Path
+
+HERE = Path(__file__).resolve().parent.parent
+sys.path.insert(0, str(HERE))
+import logic  # noqa: E402
+import server  # noqa: E402
+from store import Store  # noqa: E402
+
+NOW_ISO = "2026-11-26T12:00:00Z"
+
+
+class FakeNet:
+    """Replaces server.get_json: the first matching substring wins; Exception values are raised."""
+
+    def __init__(self, routes):
+        self.routes = routes
+        self.calls = []
+
+    def __call__(self, url, headers, timeout=15):
+        self.calls.append(url)
+        for needle, value in self.routes:
+            if needle in url:
+                if isinstance(value, Exception):
+                    raise value
+                return value
+        raise urllib.error.HTTPError(url, 404, "not found", {}, None)
+
+
+def gl_pl(id_, ref, status, updated=NOW_ISO):
+    return {"id": id_, "ref": ref, "status": status, "created_at": updated, "updated_at": updated,
+            "web_url": f"https://gl/p/{id_}"}
+
+
+class PatchNet(unittest.TestCase):
+    def use(self, routes):
+        net = FakeNet(routes)
+        orig = server.get_json
+        server.get_json = net
+        self.addCleanup(setattr, server, "get_json", orig)
+        return net
+
+
+class GitlabProtectedBranches(PatchNet):
+    """(a) a feature push must not hide the last pipeline of main/staging."""
+
+    def test_staging_in_fetched_list_comes_along(self):
+        self.use([("/pipelines?per_page", [gl_pl(30, "feat/x", "success"), gl_pl(29, "feat/x", "success"),
+                                           gl_pl(28, "staging", "failed"), gl_pl(27, "main", "success")]),
+                  ("/jobs", [])])
+        got = server.poll_gitlab_project("https://gl/api/v4", {}, "gl", "o/p")
+        refs = {p["ref"]: p["state"] for p in got["pipelines"]}
+        self.assertEqual(refs, {"feat/x": "ok", "staging": "failed", "main": "ok"})
+        staging = next(p for p in got["pipelines"] if p["ref"] == "staging")
+        self.assertEqual(staging["id"], 28)
+        self.assertEqual([r["state"] for r in staging["runs"]], ["failed"])  # history of its own branch
+
+    def test_protected_branch_outside_the_list_is_queried_by_ref(self):
+        net = self.use([("ref=staging", [gl_pl(5, "staging", "failed")]),
+                        ("ref=main", []),
+                        ("/pipelines?per_page", [gl_pl(30, "feat/x", "success")]),
+                        ("/jobs", [])])
+        got = server.poll_gitlab_project("https://gl/api/v4", {}, "gl", "o/p", now=logic.parse_ts(NOW_ISO))
+        self.assertEqual(sorted(p["ref"] for p in got["pipelines"]), ["feat/x", "staging"])
+        self.assertTrue(any("ref=staging" in u for u in net.calls))
+
+    def test_no_ref_query_when_the_project_is_stale(self):
+        net = self.use([("/pipelines?per_page", [gl_pl(30, "feat/x", "success", "2026-06-01T00:00:00Z")]),
+                        ("/jobs", [])])
+        server.poll_gitlab_project("https://gl/api/v4", {}, "gl", "o/p", now=logic.parse_ts(NOW_ISO))
+        self.assertFalse(any("ref=" in u for u in net.calls))
+
+    def test_pick_heads_dedupes(self):
+        pls = [{"id": 3, "ref": "main"}, {"id": 2, "ref": "staging"}, {"id": 1, "ref": "main"}]
+        heads = logic.pick_heads(pls, ("main", "staging"))
+        self.assertEqual([p["id"] for p in heads], [3, 2])
+        self.assertEqual(logic.missing_branches(pls[:1], ("main", "staging")), ["staging"])
+
+
+def gl_job(id_, stage, status, created="2026-11-26T11:50:00Z", queued_duration=None):
+    return {"id": id_, "name": f"job{id_}", "stage": stage, "status": status, "created_at": created,
+            "queued_duration": queued_duration, "started_at": None, "finished_at": None, "duration": None}
+
+
+class RealQueue(PatchNet):
+    """A job behind an earlier stage (GitLab `created`) shows in the strip but is not the queue."""
+
+    def gitlab_jobs(self, jobs):
+        self.use([("/pipelines?per_page", [gl_pl(40, "main", "running")]), ("/jobs", jobs)])
+        got = server.poll_gitlab_project("https://gl/api/v4", {}, "gl", "o/p", now=logic.parse_ts(NOW_ISO))
+        return {j["name"]: j for sg in got["pipelines"][0]["stages"] for j in sg["jobs"]}, got["pipelines"]
+
+    def test_gitlab_only_pending_is_ready(self):
+        jobs, _ = self.gitlab_jobs([gl_job(1, "validate", "pending", queued_duration=45.7),
+                                    gl_job(2, "test", "created"), gl_job(3, "deploy", "waiting_for_resource"),
+                                    gl_job(4, "deploy", "preparing")])
+        self.assertEqual({n: (j["state"], j["ready"]) for n, j in jobs.items()},
+                         {"job1": ("queued", True), "job2": ("queued", False),
+                          "job3": ("queued", False), "job4": ("queued", False)})
+
+    def test_gitlab_age_comes_from_queued_duration(self):
+        jobs, _ = self.gitlab_jobs([gl_job(1, "validate", "pending", queued_duration=45.7),
+                                    gl_job(2, "validate", "pending", created="2026-11-26T11:58:00Z"),
+                                    gl_job(3, "test", "created")])
+        now = logic.parse_ts(NOW_ISO)
+        self.assertAlmostEqual(now - logic.parse_ts(jobs["job1"]["queued_since"]), 45.7, delta=1)  # not created_at (10 min ago)
+        self.assertEqual(jobs["job2"]["queued_since"], "2026-11-26T11:58:00Z")  # no queued_duration: created_at
+        self.assertEqual(jobs["job3"]["queued_since"], "2026-11-26T11:50:00Z")
+
+    def test_gitlab_created_jobs_do_not_fill_the_queue(self):
+        _, pipelines = self.gitlab_jobs([gl_job(1, "validate", "pending", queued_duration=30),
+                                         gl_job(2, "validate", "pending", queued_duration=20)]
+                                        + [gl_job(10 + i, "test", "created") for i in range(7)])
+        q = logic.queue_summary(pipelines, logic.parse_ts(NOW_ISO))
+        self.assertEqual(q, {"count": 2, "oldest_secs": 30})
+
+    def test_github_only_queued_is_ready(self):
+        run = {"id": 9, "status": "in_progress", "conclusion": None, "head_branch": "main", "name": "ci",
+               "jobs_url": "https://api.github.com/x/jobs", "run_started_at": NOW_ISO, "updated_at": NOW_ISO}
+        gh = [{"name": s, "status": s, "conclusion": None, "created_at": NOW_ISO}
+              for s in ("queued", "waiting", "pending", "requested")]
+        self.use([("repos/o/r/actions/runs", {"workflow_runs": [run]}), ("/x/jobs", {"jobs": gh})])
+        _, pipeline = server.poll_github_repo("o/r", {})
+        got = {j["name"]: (j["state"], j["ready"]) for j in pipeline["stages"][0]["jobs"]}
+        self.assertEqual(got, {"queued": ("queued", True), "waiting": ("queued", False),
+                               "pending": ("queued", False), "requested": ("queued", False)})
+
+
+class PerProjectErrors(PatchNet):
+    """(b) one broken project is an error line; the rest of the forge still shows."""
+
+    def test_gitlab_project_error_is_isolated(self):
+        self.use([("/projects/o%2Fbad/", urllib.error.HTTPError("u", 500, "boom", {}, None)),
+                  ("/projects/o%2Fgood/pipelines?per_page", [gl_pl(1, "main", "success")]),
+                  ("/jobs", []), ("/runners/all", [])])
+        got = server.poll_gitlab({"url": "https://gl", "token": "T", "name": "gl", "projects": ["o/bad", "o/good"]})
+        self.assertEqual([p["project"] for p in got["pipelines"]], ["o/good"])
+        self.assertEqual(len(got["errors"]), 1)
+        self.assertIn("gl: o/bad:", got["errors"][0])
+
+    def test_github_repo_error_is_isolated(self):
+        run = {"id": 9, "status": "completed", "conclusion": "success", "head_branch": "main",
+               "jobs_url": "https://api.github.com/x/jobs", "run_started_at": NOW_ISO, "updated_at": NOW_ISO}
+        self.use([("repos/o/bad/actions/runs", urllib.error.URLError("timed out")),
+                  ("repos/o/good/actions/runs", {"workflow_runs": [run]}),
+                  ("/x/jobs", {"jobs": []})])
+        got = server.poll_github({"repos": ["o/bad", "o/good"]})
+        self.assertEqual([p["project"] for p in got["pipelines"]], ["o/good"])
+        self.assertEqual(len(got["errors"]), 1)
+        self.assertIn("github: o/bad:", got["errors"][0])
+
+    def test_collect_sums_and_caps_errors(self):
+        self.use([("/projects?", [{"path_with_namespace": f"o/p{i}"} for i in range(12)]),
+                  ("/pipelines?per_page", urllib.error.HTTPError("u", 500, "boom", {}, None)),
+                  ("/runners/all", [])])
+        orig = server.poll_runner
+        server.poll_runner = lambda url: {"up": False}
+        self.addCleanup(setattr, server, "poll_runner", orig)
+        raw = server.collect({"gitlab": [{"url": "https://gl", "token": "T", "name": "gl"}], "gh_runner_logs": {}})
+        self.assertLessEqual(len(raw["errors"]), server.MAX_ERRORS + 1)
+        self.assertIn("more errors", raw["errors"][-1])
+
+
+class NoDeploys(unittest.TestCase):
+    """(c) the UI no longer shows deploys, so nothing fetches them."""
+
+    def test_no_deploys_anywhere(self):
+        self.assertFalse(hasattr(logic, "latest_deploys"))
+        self.assertNotIn("deploys", server.demo_state())
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        st = Store(Path(tmp.name) / "s.json")
+        st.load()
+        self.assertNotIn("deploys", server.build_state(server.demo_state(), st, logic.parse_ts(NOW_ISO), lambda: None))
+        self.assertNotIn("deployments", (HERE / "server.py").read_text())
+
+
+class ClassWhitelist(unittest.TestCase):
+    """(e) an unknown forge state never lands raw in a class attribute."""
+
+    def html(self):
+        return (HERE / "index.html").read_text()
+
+    def test_whitelist_covers_every_state_the_server_emits(self):
+        m = re.search(r"const STATES = new Set\((\[[^\]]*\])\)", self.html())
+        self.assertIsNotNone(m, "index.html must declare const STATES = new Set([...])")
+        known = set(json.loads(m.group(1)))
+        emitted = set(server.GL_STATE.values()) | set(server.GH_STATE.values()) | set(server.GH_RESULT.values())
+        emitted |= set(logic.STATUS_ORDER) | {"idle"}  # "idle" is also the top line's mode
+        self.assertEqual(emitted - known, set())
+
+    @unittest.skipUnless(shutil.which("node"), "node not installed")
+    def test_cls_rejects_unknown_states(self):
+        src = self.html()
+        states = re.search(r"const STATES = new Set\(\[[^\]]*\]\);", src).group(0)
+        cls = re.search(r"const cls = [^\n]*;", src).group(0)
+        js = f'{states}\n{cls}\nconsole.log(JSON.stringify([cls("queued"), cls("x\\" onmouseover=\\"y"), cls(undefined)]))'
+        out = subprocess.run(["node", "-e", js], capture_output=True, text=True, check=True).stdout
+        self.assertEqual(json.loads(out), ["queued", "other", "other"])
+
+
+class Logging(unittest.TestCase):
+    """(f) real errors reach board.log, once per change, with a size cap."""
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.path = Path(self.tmp.name) / "board.log"
+        self.log = server.setup_logging(self.path, max_bytes=2000)
+        self.addCleanup(self.close_log)
+
+    def close_log(self):
+        for h in self.log.handlers:
+            h.close()
+        self.log.handlers.clear()
+
+    def test_logs_error_changes_only(self):
+        server.log_errors(["gl: o/bad: boom"])
+        server.log_errors(["gl: o/bad: boom"])
+        server.log_errors([])
+        for h in self.log.handlers:
+            h.flush()
+        text = self.path.read_text()
+        self.assertEqual(text.count("o/bad: boom"), 1)
+        self.assertIn("recovered", text)
+
+    def test_rotates(self):
+        for i in range(200):
+            server.log_errors([f"error {i} " + "x" * 40])
+        for h in self.log.handlers:
+            h.flush()
+        self.assertTrue(Path(str(self.path) + ".1").exists())
+        self.assertLessEqual(self.path.stat().st_size, 2200)
+
+    def test_cycle_survives_a_crash_and_logs_traceback(self):
+        tmp_store = Store(Path(self.tmp.name) / "s.json")
+        tmp_store.load()
+        orig = server.collect
+        server.collect = lambda cfg: 1 / 0
+        self.addCleanup(setattr, server, "collect", orig)
+        snap = server.cycle(tmp_store, {"gitlab": []}, logic.parse_ts(NOW_ISO))
+        self.assertTrue(any("ZeroDivisionError" in e for e in snap["errors"]))
+        for h in self.log.handlers:
+            h.flush()
+        self.assertIn("Traceback", self.path.read_text())
+
+
+class ImportHasNoSideEffects(unittest.TestCase):
+    def test_import_does_not_configure_file_logging(self):
+        fresh = subprocess.run([sys.executable, "-c", "import logging, server; "
+                                "print(sum(isinstance(h, logging.FileHandler) for h in logging.getLogger('board').handlers))"],
+                               cwd=HERE, capture_output=True, text=True, check=True).stdout.strip()
+        self.assertEqual(fresh, "0")
+
+
+if __name__ == "__main__":
+    unittest.main()

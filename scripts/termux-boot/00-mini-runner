@@ -1,0 +1,26 @@
+#!/data/data/com.termux/files/usr/bin/sh
+# Termux:Boot template: copy to ~/.termux/boot/00-mini-runner and chmod +x it.
+# Keeps Termux awake and starts sshd, the runners and the board at boot.
+# Settings: $MINIRUNNER_HOME/mini-runner.env (see scripts/mini-runner.env.example).
+MINIRUNNER_HOME=${MINIRUNNER_HOME:-$HOME/mini-runner}
+# shellcheck disable=SC1091
+[ -f "$MINIRUNNER_HOME/mini-runner.env" ] && . "$MINIRUNNER_HOME/mini-runner.env"
+export MINIRUNNER_HOME
+
+termux-wake-lock
+pgrep -x sshd >/dev/null || sshd
+sleep "${BOOT_NET_WAIT:-20}"            # network; to be replaced by a real readiness check
+"$MINIRUNNER_HOME/scripts/runner-ctl.sh" start
+"$MINIRUNNER_HOME/scripts/gh-runners-ctl.sh" start
+"$MINIRUNNER_HOME/board/board-ctl.sh" start
+
+# sshd listens on the overlay network only once the overlay has its address: restart it when it shows up.
+# sshd_config never pins the overlay address, so this is the only place that knows about it.
+if [ -n "${OVERLAY_IP_PREFIX:-}" ]; then
+  for _ in $(seq 1 120); do
+    if ip -4 addr 2>/dev/null | grep -q "inet ${OVERLAY_IP_PREFIX}"; then
+      pkill -x sshd; sleep 1; sshd; break
+    fi
+    sleep 5
+  done
+fi

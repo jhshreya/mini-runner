@@ -1,0 +1,16 @@
+{
+  "gitlab": [
+    {
+      "name": "gitlab.example.com",
+      "url": "https://gitlab.example.com",
+      "token": "REPLACE_WITH_A_READ_API_TOKEN",
+      "limit": 8
+    }
+  ],
+  "github": {
+    "token": "REPLACE_WITH_A_FINE_GRAINED_READ_ONLY_TOKEN",
+    "repos": ["acme/web-app", "acme/api"]
+  },
+  "runner_name": "phone-runner",
+  "runner_metrics": "http://127.0.0.1:9252/metrics"
+}
