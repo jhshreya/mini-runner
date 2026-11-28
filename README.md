@@ -1,12 +1,39 @@
 # Mini Runner
 
-**A Mission Kit recipe.** Turn the Android phone in your drawer into a self-hosted CI runner for GitLab and
-GitHub Actions, with a departures-board status page that shows your pipelines live on the phone's own screen.
+**A Mission Kit recipe.** Run your CI on hardware you already own: the Android phone in your drawer, a
+spare computer, a VPS. Official GitLab and GitHub Actions runners, a check that each repository is safe
+before a runner starts, and one departures-board status page for every runner and pipeline you have.
 
 ![The job strip sliding from job to job as the pipeline advances](docs/screenshots/queue-moving.gif)
 
 `UPPER_SNAKE` names in this README are placeholders you fill in for your own setup. Every name in the
 screenshots and examples (`acme/*`, `gitlab.example.com`, `phone-runner`, `build-box`) is fake.
+
+## Where it runs
+
+| Host | Runner | Board | Status |
+|---|---|---|---|
+| Android phone (no root) | Official runners inside Termux + proot-distro, started at boot by the scripts here | Yes, with battery and temperature | Proven on one device; the walkthrough below |
+| Linux computer or VPS | Official runners installed as the forge's own service | Yes; battery and temperature stay blank | Guided in [`docs/hosts.md`](docs/hosts.md); no scripts shipped for it |
+| Any computer | none | Yes: watch runners and pipelines that live elsewhere | Works today (`python3 board/server.py`) |
+
+Private and public repositories both work. For a public one, turn on the approval gate for fork pull
+requests first; `scripts/check-repo.sh` tells you whether a repository is safe, and the control scripts
+refuse to start a runner for one that is not. See [Public repositories](#public-repositories).
+
+## Install with your agent
+
+Paste this into a coding agent (Claude Code, Cursor, Codex) opened on a computer that can reach the host:
+
+```text
+Set up Mini Runner from https://github.com/mission-kit/mini-runner. Clone it, read AGENTS.md and follow
+it step by step. Ask me which host (Android phone, Linux computer or VPS) and which repositories, check
+each repository with scripts/check-repo.sh before anything is registered, and stop for me at every step
+marked OPERATOR: tokens, taps on the device and repository settings are mine to do.
+```
+
+[`AGENTS.md`](AGENTS.md) is the script the agent follows: what it may run, what it must ask, and what only
+you do. The manual walkthrough is under [Quick start](#quick-start).
 
 ## Problem
 
@@ -190,9 +217,19 @@ Close that door before you register the runner:
    credentials and no board tokens readable from it, and do not rely on repository secrets in jobs a fork
    can reach (GitHub withholds them from fork pull requests by default).
 
-Not shipped yet, planned for the next version: ephemeral registration (a clean rootfs per job) and a
-`doctor` check that refuses to start a public runner without the approval gate. Until then, treat the
-public runner as a machine that has run code you reviewed, not code you trust blindly.
+4. **Check, then register.** `sh scripts/check-repo.sh OWNER/REPO` reads the repository through the API
+   and answers `ok`, `UNSAFE` (with the exact fix) or `UNVERIFIED`. Name each runner's repository in
+   `GH_RUNNER_REPOS` (and GitLab projects in `GITLAB_RUNNER_PROJECTS`) in `mini-runner.env`, and the
+   control scripts run the same check on every start and refuse an unsafe repository.
+
+GitLab is different: a merge request from a fork runs its pipeline in the fork, with the fork's runners,
+unless a member of your project starts it in yours. `sh scripts/check-repo.sh gitlab:GROUP/PROJECT` reports
+that setting, and whether an instance runner (one that serves every project on the server) is enabled.
+
+The full procedure for both forges is in [`docs/public-repos.md`](docs/public-repos.md).
+
+Not shipped yet: ephemeral registration (a clean rootfs per job). Until then, treat a public runner as a
+machine that has run code you reviewed, not code you trust blindly.
 
 ## Migrating from hand-rolled control scripts
 
@@ -277,8 +314,9 @@ scheduled plan, and its only automatic start is the Termux:Boot script you insta
 
 ```
 board/           the board: server.py, logic.py, store.py, index.html, board-ctl.sh, tests/
-scripts/         runner-ctl.sh, gh-runners-ctl.sh, mini-runner.env.example, termux-boot/, hygiene-scan.sh
-docs/            config.md (every config key and variable), screenshots/
+scripts/         check-repo.sh, runner-ctl.sh, gh-runners-ctl.sh, mini-runner.env.example, termux-boot/, hygiene-scan.sh
+docs/            public-repos.md, hosts.md, config.md (every config key and variable), screenshots/
+AGENTS.md        the script a coding agent follows to install the recipe with you
 assets/logo.svg  the Mission Kit logo (see Trademark)
 plan-template.md the setup as a Mission Kit plan for /start-project
 ```

@@ -44,7 +44,7 @@ isProject: true
 
 Follow `mission-kit/mini-runner` (README, Quick start). Known limits to keep in view: no container
 jobs, one job at a time, Node suites with tight timeouts fail under proot, Android may kill processes, and
-proot is path isolation, not a security boundary. For a public repo, turn on fork pull request approval first (README, Public repositories).
+proot is path isolation, not a security boundary. Before any runner is registered, check each repository with `scripts/check-repo.sh` (HITL: a public repository needs fork pull request approval turned on by the operator; README, Public repositories).
 ```
 
 ## Acceptance
