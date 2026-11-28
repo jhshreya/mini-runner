@@ -17,6 +17,33 @@ GITLAB_RUNNER_BIN=${GITLAB_RUNNER_BIN:-/usr/local/bin/gitlab-runner}
 GITLAB_RUNNER_CONFIG=${GITLAB_RUNNER_CONFIG:-/etc/gitlab-runner/config.toml}
 GITLAB_RUNNER_WORKDIR=${GITLAB_RUNNER_WORKDIR:-/root}
 PID=$RUN/runner.pid; LOG=$RUN/runner.log; LOCK=$RUN/runner.lock
+# GITLAB_RUNNER_PROJECTS ("group/project ...") names the projects this runner serves. start then asks
+# check-repo.sh about each one and refuses when one is unsafe. The last good answer is kept in
+# runner.checked, so a boot without network still starts a runner that passed before.
+GITLAB_RUNNER_PROJECTS=${GITLAB_RUNNER_PROJECTS:-}
+CHECK=${MINIRUNNER_CHECK_REPO:-$(dirname "$0")/check-repo.sh}
+CHECKED=$RUN/runner.checked
+
+# safe to start? 0 yes, 1 no (the reason is printed)
+projects_safe() {
+  if [ -z "$GITLAB_RUNNER_PROJECTS" ]; then
+    echo "runner: no projects in GITLAB_RUNNER_PROJECTS, not checked (see README, Public repositories)"
+    return 0
+  fi
+  targets=
+  for pr in $GITLAB_RUNNER_PROJECTS; do targets="$targets gitlab:$pr"; done
+  # shellcheck disable=SC2086
+  out=$(sh "$CHECK" $targets 2>&1); crc=$?
+  case $crc in
+    0) echo "$GITLAB_RUNNER_PROJECTS" >"$CHECKED"; return 0 ;;
+    1) rm -f "$CHECKED"; echo "$out"; echo "runner not started: a project is not safe for a self-hosted runner"; return 1 ;;
+    *)
+      if [ -f "$CHECKED" ] && [ "$(cat "$CHECKED")" = "$GITLAB_RUNNER_PROJECTS" ]; then
+        echo "runner: could not re-check the projects now; they passed before, starting"; return 0
+      fi
+      echo "$out"; echo "runner not started: the projects were never verified (run scripts/check-repo.sh$targets)"; return 1 ;;
+  esac
+}
 mkdir -p "$RUN"
 
 # alive only if the pid is still our proot (a stale pidfile after a reboot may point elsewhere)
@@ -49,6 +76,7 @@ stop() {
 
 start() {
   if alive; then echo "runner already running (pid $p)"; return 0; fi
+  if ! projects_safe; then return 1; fi
   setsid nohup proot-distro login --isolated "$PROOT_DISTRO" -- "$GITLAB_RUNNER_BIN" run \
     --config "$GITLAB_RUNNER_CONFIG" --working-directory "$GITLAB_RUNNER_WORKDIR" \
     >"$LOG" 2>&1 </dev/null &
