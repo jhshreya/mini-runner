@@ -15,6 +15,7 @@ screenshots and examples (`acme/*`, `gitlab.example.com`, `phone-runner`, `build
 |---|---|---|---|
 | Android phone (no root) | Official runners inside Termux + proot-distro, started at boot by the scripts here | Yes, with battery and temperature | Proven on one device; the walkthrough below |
 | Linux computer or VPS | Official runners installed as the forge's own service | Yes; battery and temperature stay blank | Guided in [`docs/hosts.md`](docs/hosts.md); no scripts shipped for it |
+| macOS computer | Official runners installed as a LaunchAgent of a logged-in user | Untested on macOS | Guided in [`docs/hosts.md`](docs/hosts.md); not run on a Mac yet |
 | Any computer | none | Yes: watch runners and pipelines that live elsewhere | Works today (`python3 board/server.py`) |
 
 Private and public repositories both work. For a public one, turn on the approval gate for fork pull
@@ -315,7 +316,7 @@ scheduled plan, and its only automatic start is the Termux:Boot script you insta
 ```
 board/           the board: server.py, logic.py, store.py, index.html, board-ctl.sh, tests/
 scripts/         check-repo.sh, runner-ctl.sh, gh-runners-ctl.sh, mini-runner.env.example, termux-boot/, hygiene-scan.sh
-docs/            public-repos.md, hosts.md, config.md (every config key and variable), screenshots/
+docs/            public-repos.md, hosts.md, config.md (every config key and variable), leaving-hosted.md, storage.md, screenshots/
 AGENTS.md        the script a coding agent follows to install the recipe with you
 assets/logo.svg  the Mission Kit logo (see Trademark)
 plan-template.md the setup as a Mission Kit plan for /start-project
