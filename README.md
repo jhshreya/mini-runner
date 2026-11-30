@@ -226,7 +226,7 @@ inherited by every process the boot and control scripts start, the board include
 ```sh
 export GH_TOKEN=...            # GitHub, as above
 export GITLAB_TOKEN=...        # GitLab, as above
-export GITLAB_HOST=gitlab.com  # the same server as in mini-runner.env; the control scripts do not pass it on
+export GITLAB_HOST=gitlab.com  # the token's server, the only one check-repo.sh sends it to
 exec sh "${MINIRUNNER_HOME:-$HOME/mini-runner}/scripts/check-repo.sh" "$@"
 ```
 

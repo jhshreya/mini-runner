@@ -67,7 +67,8 @@ GITLAB_HOST=gitlab.example.com sh scripts/check-repo.sh gitlab:GROUP/PROJECT
 It only reads. It needs `gh` or `GH_TOKEN` with repository admin read for GitHub, and `glab` or
 `GITLAB_TOKEN` with Maintainer read for GitLab. On the device, give it the narrow tokens in the README,
 [Device token for the start check](../README.md#device-token-for-the-start-check), never a `gh` or `glab`
-login.
+login. `GITLAB_TOKEN` is sent only to the host named in `GITLAB_HOST`, so set it for gitlab.com
+too (`GITLAB_HOST=gitlab.com`).
 
 Name the repositories in `mini-runner.env` (`GH_RUNNER_REPOS="id=owner/repo ..."`,
 `GITLAB_RUNNER_PROJECTS="group/project ..."`) and the control scripts run the check on every start. An
