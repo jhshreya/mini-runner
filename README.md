@@ -125,7 +125,7 @@ version renames the state vocabulary, config keys and environment variables to E
 | A runner shows **offline** (red) | Board, Runners column | Process killed by Android, or the phone rebooted without Termux:Boot. `scripts/runner-ctl.sh restart` or `scripts/gh-runners-ctl.sh restart`. If it keeps happening, check the phantom process killer and battery optimization (below). The board learns runner status from the forges: GitHub needs the Administration read permission; GitLab shows offline runners only for runners the token can list (see `docs/config.md`). |
 | **"N queued, no runner picking up for X min"** (red) | Board, stats line | Jobs have waited over 3 min while every online runner is idle. Usually a tag or label mismatch, or a runner paused on the forge. |
 | `phone-runner (this device): runner metrics unreachable` | Board, Runners column | `runner_metrics` is set but the gitlab-runner metrics endpoint is down: the runner is not running, or `listen_address` is missing from its `config.toml`. |
-| Error lines in the footer | Board footer (up to 5, then "+N more errors") | A forge, project or repo failed to poll (bad token, 5xx, renamed project), or a broken `config.json` entry (`config: gitlab[N] ...`). The full list goes to `board.log`. |
+| Error lines in the footer | Board footer (up to 5, then "+N more errors") | A forge, project or repo failed to poll (bad token, 5xx, renamed project), or a broken `config.json` entry (`config: gitlab[N] ...`). A GitLab token that is expired, revoked or wrong is one line per instance (`token rejected (HTTP 401)`), and a personal access token within 14 days of expiry adds `token expires in N days`. A listed GitLab project that no longer exists, or that the token can't see, is `project not found`; one with CI turned off shows nothing. The full list goes to `board.log`. |
 | "The board server is not responding" | Board footer | `server.py` is down. `board/board-ctl.sh restart`; read `board.out` for crashes before logging started. |
 | "Sample data: config.json not found" | Board footer | No config file; the board shows demo data. |
 | Jobs die mid-run, or processes vanish after a while | `runner.log`, `gh-<id>.log` | **Phantom process killer.** On Android 14+ turn on Developer options, "Disable child process restrictions". On 12-13 the usual workaround is `adb shell device_config put activity_manager max_phantom_processes 2147483647` plus `adb shell device_config set_sync_disabled_for_tests persistent`. On the proven Android 16 device these were applied over adb: global setting `settings_enable_monitor_phantom_procs=false`, `max_phantom_processes` at its maximum (`activity_manager` device_config), `deviceidle whitelist +com.termux`, appops `RUN_ANY_IN_BACKGROUND` allowed for Termux and Termux:Boot, `stay_on_while_plugged_in=7`, plus `termux-wake-lock`. The exact command lines were not recorded and are **to be confirmed**. Also set Termux battery usage to "Unrestricted". |
@@ -254,8 +254,10 @@ first `start` with this recipe, kill the old process groups (`kill -s TERM -- -<
   `queued`), aged from when they became ready. Jobs behind an earlier stage, a `needs` or a lock show as
   "pending" but don't count.
 - **Stalled-queue alert, pinned failures.** Jobs ready for over 3 min while every online runner is idle turn
-  the stats line red. A red main or staging from the last 36 h stays pinned; when the board overflows, the
-  oldest cards leave and a last line says "+N more · X failed".
+  the stats line red. Each repository shows its newest run plus the newest of main and staging (on GitHub,
+  one per workflow), so a newer run on another branch or from another workflow never hides a red main. A
+  red main or staging from the last 36 h stays pinned; when the board overflows, the oldest cards leave and
+  a last line says "+N more · X failed".
 - **Runners column.** Every runner the forges report, plus any seen in job data, and a line for this
   device's gitlab-runner when `runner_metrics` is set.
 - **Phone health.** Battery, plugged state, temperature, CPU (Termux's own processes on a phone, the whole system on a Linux host) and memory, plus a 24 h
