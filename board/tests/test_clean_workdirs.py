@@ -1,4 +1,4 @@
-"""Tests for scripts/clean_workdirs.sh against a fake rootfs."""
+"""Tests for scripts/clean-workdirs.sh against a fake rootfs."""
 import os
 import shutil
 import subprocess
@@ -9,7 +9,7 @@ import unittest
 from pathlib import Path
 
 REPO = Path(__file__).resolve().parent.parent.parent
-SCRIPT = REPO / "scripts" / "clean_workdirs.sh"
+SCRIPT = REPO / "scripts" / "clean-workdirs.sh"
 
 
 def set_age_days(path: Path, days: float) -> None:
@@ -124,7 +124,18 @@ class CleanWorkdirsTest(unittest.TestCase):
         self.assertEqual(res.returncode, 0, res.stderr)
         self.assertFalse(old_gh.exists())
         self.assertTrue(outside_old.exists())
+        
+    def test_star_dirname_does_not_remove_fresh_dir(self):
+        fresh_gh = self.make_workdir(self.gh_work, "repo-fresh", age_days=1)
+        try:
+            star_old = self.make_workdir(self.gh_work, "*", age_days=10)
+        except OSError:
+            self.skipTest("Filesystem does not allow '*' in directory names")
 
+        res = self.run_clean("--apply")
+        self.assertEqual(res.returncode, 0, res.stderr)
+        self.assertFalse(star_old.exists())
+        self.assertTrue(fresh_gh.exists())
 
 if __name__ == "__main__":
     unittest.main()

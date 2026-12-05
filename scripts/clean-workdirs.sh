@@ -1,5 +1,5 @@
 #!/data/data/com.termux/files/usr/bin/sh
-# clean_workdirs.sh [--days N] [--apply]: prune old GitHub Actions (_work) and GitLab (builds) work directories.
+# clean-workdirs.sh [--days N] [--apply]: prune old GitHub Actions (_work) and GitLab (builds) work directories.
 #
 # Dry run is the default: prints each candidate directory path and size without deleting anything unless
 # --apply is given. Refuses to run if a runner process or lock is active.
