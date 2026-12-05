@@ -124,7 +124,7 @@ class CleanWorkdirsTest(unittest.TestCase):
         self.assertEqual(res.returncode, 0, res.stderr)
         self.assertFalse(old_gh.exists())
         self.assertTrue(outside_old.exists())
-        
+
     def test_star_dirname_does_not_remove_fresh_dir(self):
         fresh_gh = self.make_workdir(self.gh_work, "repo-fresh", age_days=1)
         try:

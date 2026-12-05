@@ -126,7 +126,7 @@ have not been done.
 - **Disk grows.** `actions-runner-*/_work` and the GitLab build dirs are not cleaned automatically on a schedule; run `scripts/clean-workdirs.sh` (dry run by default, `--apply` to delete) when no job is running.
 - **Not a sandbox.** proot isolates by path, not by user. On a public repo, a fork's pull request runs on
   the phone only after you approve it. See [Public repositories](#public-repositories).
-  
+
 
 ## How it fails (and how to see it)
 

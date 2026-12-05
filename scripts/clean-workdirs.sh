@@ -29,6 +29,13 @@ usage() {
   exit 2
 }
 
+if [ "${1:-}" = "--_recheck" ]; then
+  RECHECK_ONLY=1
+  shift
+else
+  RECHECK_ONLY=0
+fi
+
 while [ $# -gt 0 ]; do
   case "$1" in
     --apply)
@@ -119,6 +126,9 @@ check_no_job_running() {
 }
 
 check_no_job_running
+if [ "$RECHECK_ONLY" -eq 1 ]; then
+  exit 0
+fi
 
 roots=""
 for base in "$MINIRUNNER_ROOTFS$GH_RUNNER_ROOT"/actions-runner-*/_work "$MINIRUNNER_ROOTFS$GITLAB_RUNNER_WORKDIR/builds"; do
@@ -134,47 +144,19 @@ fi
 marker_file=$(mktemp 2>/dev/null || printf '%s/clean-workdirs.%s' "${TMPDIR:-/tmp}" "$$")
 rm -f "$marker_file"
 
-export APPLY RUN
-export -f pid_alive proc_start lock_held check_no_job_running 2>/dev/null || true
+export APPLY RUN MINIRUNNER_HOME MINIRUNNER_ROOTFS GH_RUNNER_ROOT GITLAB_RUNNER_WORKDIR PROOT_DISTRO
 
 IFS='
 '
 for base in $roots; do
-  find "$base" -mindepth 1 -maxdepth 1 -type d -mtime +"$DAYS" -exec sh -c '
+  find "$base" -mindepth 1 -maxdepth 1 -type d ! -name '_*' -mtime +"$DAYS" -exec sh -c '
     set -u
     marker=$1
-    shift
+    self_script=$2
+    shift 2
     for entry in "$@"; do
       : > "$marker"
-      for pf in "$RUN/runner.pid" "$RUN"/gh-*.pid; do
-        [ -f "$pf" ] || continue
-        p=$(cat "$pf" 2>/dev/null) || continue
-        case $p in "" | *[!0-9]*) continue ;; esac
-        if kill -0 "$p" 2>/dev/null; then
-          echo "clean_workdirs: refusing to run while runner is active ($pf)" >&2
-          exit 1
-        fi
-      done
-      for lk in "$RUN/runner.lock" "$RUN/gh-runners.lock"; do
-        if [ -d "$lk" ]; then
-          lock_pid=
-          { read -r lock_pid _ <"$lk/pid"; } 2>/dev/null || true
-          case $lock_pid in
-            "" | *[!0-9]*)
-              if [ -z "$(find "$lk" -maxdepth 0 -mmin +10 2>/dev/null)" ]; then
-                echo "clean_workdirs: refusing to run while lock is held ($lk)" >&2
-                exit 1
-              fi
-              ;;
-            *)
-              if kill -0 "$lock_pid" 2>/dev/null; then
-                echo "clean_workdirs: refusing to run while lock is held ($lk)" >&2
-                exit 1
-              fi
-              ;;
-          esac
-        fi
-      done
+      "$self_script" --_recheck
       size=$(du -sh "$entry" 2>/dev/null | awk "{print \$1}")
       size=${size:-0}
       if [ "$APPLY" -eq 1 ]; then
@@ -184,7 +166,7 @@ for base in $roots; do
         echo "would remove $size $entry"
       fi
     done
-  ' sh "$marker_file" {} + || {
+  ' sh "$marker_file" "$0" {} + || {
     rc=$?
     rm -f "$marker_file"
     exit "$rc"
