@@ -131,25 +131,70 @@ if [ -z "$roots" ]; then
   exit 0
 fi
 
-found=0
+marker_file=$(mktemp 2>/dev/null || printf '%s/clean-workdirs.%s' "${TMPDIR:-/tmp}" "$$")
+rm -f "$marker_file"
+
+export APPLY RUN
+export -f pid_alive proc_start lock_held check_no_job_running 2>/dev/null || true
+
 IFS='
 '
 for base in $roots; do
-  for entry in $(find "$base" -mindepth 1 -maxdepth 1 -type d -mtime +"$DAYS" 2>/dev/null | LC_ALL=C sort); do
-    found=1
-    size=$(du -sh "$entry" 2>/dev/null | awk '{print $1}')
-    size=${size:-0}
-    if [ "$APPLY" -eq 1 ]; then
-      rm -rf "$entry"
-      echo "removed $size $entry"
-    else
-      echo "would remove $size $entry"
-    fi
-  done
+  find "$base" -mindepth 1 -maxdepth 1 -type d -mtime +"$DAYS" -exec sh -c '
+    set -u
+    marker=$1
+    shift
+    for entry in "$@"; do
+      : > "$marker"
+      for pf in "$RUN/runner.pid" "$RUN"/gh-*.pid; do
+        [ -f "$pf" ] || continue
+        p=$(cat "$pf" 2>/dev/null) || continue
+        case $p in "" | *[!0-9]*) continue ;; esac
+        if kill -0 "$p" 2>/dev/null; then
+          echo "clean_workdirs: refusing to run while runner is active ($pf)" >&2
+          exit 1
+        fi
+      done
+      for lk in "$RUN/runner.lock" "$RUN/gh-runners.lock"; do
+        if [ -d "$lk" ]; then
+          lock_pid=
+          { read -r lock_pid _ <"$lk/pid"; } 2>/dev/null || true
+          case $lock_pid in
+            "" | *[!0-9]*)
+              if [ -z "$(find "$lk" -maxdepth 0 -mmin +10 2>/dev/null)" ]; then
+                echo "clean_workdirs: refusing to run while lock is held ($lk)" >&2
+                exit 1
+              fi
+              ;;
+            *)
+              if kill -0 "$lock_pid" 2>/dev/null; then
+                echo "clean_workdirs: refusing to run while lock is held ($lk)" >&2
+                exit 1
+              fi
+              ;;
+          esac
+        fi
+      done
+      size=$(du -sh "$entry" 2>/dev/null | awk "{print \$1}")
+      size=${size:-0}
+      if [ "$APPLY" -eq 1 ]; then
+        rm -rf -- "$entry"
+        echo "removed $size $entry"
+      else
+        echo "would remove $size $entry"
+      fi
+    done
+  ' sh "$marker_file" {} + || {
+    rc=$?
+    rm -f "$marker_file"
+    exit "$rc"
+  }
 done
 unset IFS
 
-if [ "$found" -eq 0 ]; then
+if [ ! -f "$marker_file" ]; then
   echo "clean_workdirs: nothing older than $DAYS days"
+else
+  rm -f "$marker_file"
 fi
 exit 0
