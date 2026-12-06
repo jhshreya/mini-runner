@@ -35,8 +35,13 @@ class CleanWorkdirsTest(unittest.TestCase):
         self.gl_builds.mkdir(parents=True)
         self.outside_dir.mkdir(parents=True)
 
+        git_usr_bin = str(Path(r"C:\Program Files\Git\usr\bin"))
+        current_path = os.environ.get("PATH", "")
+        path_val = f"{git_usr_bin};{current_path}" if Path(git_usr_bin).is_dir() else current_path
+
         self.env = {
             **os.environ,
+            "PATH": path_val,
             "HOME": str(self.home),
             "MINIRUNNER_HOME": str(self.home),
             "MINIRUNNER_RUN": str(self.run_dir),
@@ -177,5 +182,40 @@ class CleanWorkdirsTest(unittest.TestCase):
         self.assertTrue(second_old.exists())
         self.assertTrue(first_old.exists() or second_old.exists())
 
+    def test_stops_mid_loop_when_recheck_fails(self):
+        self.make_workdir(self.gh_work, "01-old-first", age_days=10)
+        second_old = self.make_workdir(self.gh_work, "02-old-second", age_days=10)
+
+        script_copy = self.tmp / "clean-workdirs.sh"
+        script_copy.write_bytes(SCRIPT.read_bytes())
+
+        trip_file = self.tmp / "trip_recheck"
+        old_block = (
+            'if ! sh "$self_script" --_recheck; then\n'
+            '        exit 1\n'
+            '      fi'
+        )
+        replacement_block = (
+            f'if [ -f "{trip_file.as_posix()}" ] || ! sh "$self_script" --_recheck; then\n'
+            '        exit 1\n'
+            '      fi\n'
+            f': > "{trip_file.as_posix()}"'
+        )
+        updated_script = script_copy.read_text(encoding="utf-8").replace(old_block, replacement_block, 1)
+        assert replacement_block in updated_script, "old_block not matched in script_copy"
+        script_copy.write_text(updated_script, encoding="utf-8", newline="\n")
+
+        res = subprocess.run(
+            ["sh", str(script_copy), "--apply"],
+            env=self.env,
+            capture_output=True,
+            text=True,
+            timeout=30,
+        )
+        self.assertNotEqual(res.returncode, 0, res.stderr)
+        self.assertTrue(second_old.exists())
+
+
 if __name__ == "__main__":
+
     unittest.main()
