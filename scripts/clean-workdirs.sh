@@ -2,7 +2,7 @@
 # clean-workdirs.sh [--days N] [--apply]: prune old GitHub Actions (_work) and GitLab (builds) work directories.
 #
 # Dry run is the default: prints each candidate directory path and size without deleting anything unless
-# --apply is given. Refuses to run if a runner process or lock is active.
+# --apply is given. Refuses to run if an active runner job or lock is detected.
 set -u
 
 MINIRUNNER_HOME=${MINIRUNNER_HOME:-$HOME/mini-runner}
@@ -74,7 +74,7 @@ pid_alive() {
   if [ -r "/proc/$p/cmdline" ]; then
     alive_c=$(tr '\0' ' ' <"/proc/$p/cmdline" 2>/dev/null)
     case $alive_c in
-      *proot* | *gitlab-runner* | *Runner.Listener* | *Runner.Worker*) return 0 ;;
+      *proot* | *Runner.Worker*) return 0 ;;
       *[!\ ]*) return 1 ;;
     esac
   fi
@@ -113,7 +113,7 @@ lock_held() {
 check_no_job_running() {
   for pf in "$RUN/runner.pid" "$RUN"/gh-*.pid; do
     if pid_alive "$pf"; then
-      echo "clean_workdirs: refusing to run while runner is active ($pf)" >&2
+      echo "clean_workdirs: refusing to run while runner job is active ($pf)" >&2
       exit 1
     fi
   done
@@ -156,7 +156,9 @@ for base in $roots; do
     shift 2
     for entry in "$@"; do
       : > "$marker"
-      "$self_script" --_recheck
+      if ! sh "$self_script" --_recheck; then
+        exit 1
+      fi
       size=$(du -sh "$entry" 2>/dev/null | awk "{print \$1}")
       size=${size:-0}
       if [ "$APPLY" -eq 1 ]; then

@@ -137,5 +137,45 @@ class CleanWorkdirsTest(unittest.TestCase):
         self.assertFalse(star_old.exists())
         self.assertTrue(fresh_gh.exists())
 
+
+    def test_stops_mid_loop_when_recheck_fails(self):
+        first_old = self.make_workdir(self.gh_work, "01-old-first", age_days=10)
+        second_old = self.make_workdir(self.gh_work, "02-old-second", age_days=10)
+
+        holder = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(60)"])
+        self.addCleanup(holder.wait)
+        self.addCleanup(holder.kill)
+
+        # Create a wrapper script that invokes the real script, then creates an active
+        # runner.lock right after the first recheck succeeds so a mid-loop recheck fails.
+        wrapper = self.tmp / "clean_wrapper.sh"
+        lock_dir = self.run_dir / "runner.lock"
+        wrapper.write_text(
+            "#!/bin/sh\n"
+            'if [ "${1:-}" = "--_recheck" ]; then\n'
+            f'  sh "{SCRIPT}" "$@"\n'
+            "  rc=$?\n"
+            f'  if [ "$rc" -eq 0 ] && [ ! -d "{lock_dir}" ]; then\n'
+            f'    mkdir -p "{lock_dir}"\n'
+            f'    printf "%s\\n" "{holder.pid}" > "{lock_dir}/pid"\n'
+            "  fi\n"
+            "  exit $rc\n"
+            "fi\n"
+            f'exec sh "{SCRIPT}" "$@"\n'
+        )
+        os.chmod(wrapper, 0o755)
+
+        res = subprocess.run(
+            ["sh", str(wrapper), "--apply"],
+            env=self.env,
+            capture_output=True,
+            text=True,
+            timeout=30,
+        )
+        self.assertNotEqual(res.returncode, 0)
+        self.assertIn("refusing to run", res.stderr)
+        self.assertTrue(second_old.exists())
+        self.assertTrue(first_old.exists() or second_old.exists())
+
 if __name__ == "__main__":
     unittest.main()

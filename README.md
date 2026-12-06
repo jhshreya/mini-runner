@@ -123,7 +123,7 @@ have not been done.
 - **Android may kill processes.** The phantom process killer (Android 12+), battery optimization and OEM
   task killers can stop runners at any time. A setup counts as working only after a **24 h soak** with no
   manual restarts.
-- **Disk grows.** `actions-runner-*/_work` and the GitLab build dirs are not cleaned automatically on a schedule; run `scripts/clean-workdirs.sh` (dry run by default, `--apply` to delete) when no job is running.
+- **Disk grows.** `actions-runner-*/_work` and the GitLab build dirs are not cleaned automatically on a schedule; stop runners first (or run when no job is running) via `scripts/clean-workdirs.sh` (dry run by default, `--apply` to delete).
 - **Not a sandbox.** proot isolates by path, not by user. On a public repo, a fork's pull request runs on
   the phone only after you approve it. See [Public repositories](#public-repositories).
 
