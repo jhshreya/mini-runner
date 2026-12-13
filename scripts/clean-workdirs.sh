@@ -2,7 +2,9 @@
 # clean-workdirs.sh [--days N] [--apply]: prune old GitHub Actions (_work) and GitLab (builds) work directories.
 #
 # Dry run is the default: prints each candidate directory path and size without deleting anything unless
-# --apply is given. Refuses to run if an active runner job or lock is detected.
+# --apply is given. Refuses to run while a runner started by runner-ctl.sh or gh-runners-ctl.sh is up, or
+# while one of their locks is held. It cannot see runners started any other way (a systemd or launchd
+# service on a Linux or macOS host): stop those first. Exits 1 when a directory could not be removed.
 set -u
 
 MINIRUNNER_HOME=${MINIRUNNER_HOME:-$HOME/mini-runner}
@@ -113,7 +115,7 @@ lock_held() {
 check_no_job_running() {
   for pf in "$RUN/runner.pid" "$RUN"/gh-*.pid; do
     if pid_alive "$pf"; then
-      echo "clean_workdirs: refusing to run while runner job is active ($pf)" >&2
+      echo "clean_workdirs: refusing to run while a runner is up ($pf); stop the runners first" >&2
       exit 1
     fi
   done
@@ -131,7 +133,7 @@ if [ "$RECHECK_ONLY" -eq 1 ]; then
 fi
 
 roots=""
-for base in "$MINIRUNNER_ROOTFS$GH_RUNNER_ROOT"/actions-runner-*/_work "$MINIRUNNER_ROOTFS$GITLAB_RUNNER_WORKDIR/builds"; do
+for base in "$MINIRUNNER_ROOTFS$GH_RUNNER_ROOT"/actions-runner*/_work "$MINIRUNNER_ROOTFS$GITLAB_RUNNER_WORKDIR/builds"; do
   [ -d "$base" ] && roots="$roots
 $base"
 done
@@ -142,7 +144,7 @@ if [ -z "$roots" ]; then
 fi
 
 marker_file=$(mktemp 2>/dev/null || printf '%s/clean-workdirs.%s' "${TMPDIR:-/tmp}" "$$")
-rm -f "$marker_file"
+rm -f "$marker_file" "$marker_file.failed"
 
 export APPLY RUN MINIRUNNER_HOME MINIRUNNER_ROOTFS GH_RUNNER_ROOT GITLAB_RUNNER_WORKDIR PROOT_DISTRO
 
@@ -162,15 +164,20 @@ for base in $roots; do
       size=$(du -sh "$entry" 2>/dev/null | awk "{print \$1}")
       size=${size:-0}
       if [ "$APPLY" -eq 1 ]; then
-        rm -rf -- "$entry"
-        echo "removed $size $entry"
+        # rm -rf fails inside a read-only subdirectory (a Go module cache, for example): report it once.
+        if rm -rf -- "$entry" 2>/dev/null && [ ! -e "$entry" ]; then
+          echo "removed $size $entry"
+        else
+          echo "clean_workdirs: could not remove $entry; what is left stays in place" >&2
+          : > "$marker.failed"
+        fi
       else
         echo "would remove $size $entry"
       fi
     done
   ' sh "$marker_file" "$0" {} + || {
     rc=$?
-    rm -f "$marker_file"
+    rm -f "$marker_file" "$marker_file.failed"
     exit "$rc"
   }
 done
@@ -178,7 +185,8 @@ unset IFS
 
 if [ ! -f "$marker_file" ]; then
   echo "clean_workdirs: nothing older than $DAYS days"
-else
-  rm -f "$marker_file"
 fi
-exit 0
+rc=0
+[ -f "$marker_file.failed" ] && rc=1
+rm -f "$marker_file" "$marker_file.failed"
+exit "$rc"

@@ -123,10 +123,11 @@ have not been done.
 - **Android may kill processes.** The phantom process killer (Android 12+), battery optimization and OEM
   task killers can stop runners at any time. A setup counts as working only after a **24 h soak** with no
   manual restarts.
-- **Disk grows.** `actions-runner-*/_work` and the GitLab build dirs are not cleaned automatically on a schedule; stop runners first (or run when no job is running) via `scripts/clean-workdirs.sh` (dry run by default, `--apply` to delete).
+- **Disk grows.** `actions-runner-*/_work` and the GitLab build dirs are never cleaned on their own. Stop the
+  runners, then run `sh scripts/clean-workdirs.sh` (a dry run that lists what is older than 7 days) and
+  `sh scripts/clean-workdirs.sh --apply` to delete it. It refuses while a runner is up.
 - **Not a sandbox.** proot isolates by path, not by user. On a public repo, a fork's pull request runs on
   the phone only after you approve it. See [Public repositories](#public-repositories).
-
 
 ## How it fails (and how to see it)
 
@@ -379,7 +380,7 @@ scheduled plan, and its only automatic start is the Termux:Boot script you insta
 
 ```
 board/           the board: server.py, logic.py, store.py, index.html, board-ctl.sh, tests/
-scripts/         check-repo.sh, runner-ctl.sh, gh-runners-ctl.sh, mini-runner.env.example, termux-boot/, hygiene-scan.sh
+scripts/         check-repo.sh, runner-ctl.sh, gh-runners-ctl.sh, clean-workdirs.sh, mini-runner.env.example, termux-boot/, hygiene-scan.sh
 docs/            public-repos.md, hosts.md, config.md (every config key and variable), leaving-hosted.md, storage.md, screenshots/
 AGENTS.md        the script a coding agent follows to install the recipe with you
 assets/logo.svg  the Mission Kit logo (see Trademark)
@@ -389,10 +390,10 @@ plan-template.md the setup as a Mission Kit plan for /start-project
 ## Gaps
 
 Not in this repo yet: an installer and uninstaller, a `doctor`, runner `config.toml` and `sshd_config`
-templates, checksum automation, a CI job that proves `--isolated` on each install, and scheduled
-disk cleanup for runner work dirs (`scripts/clean-workdirs.sh` runs manually; dry run by default,
-`--apply` to delete when no job is running). Items marked **to be confirmed** above have not been
+templates, checksum automation, a CI job that proves `--isolated` on each install, and a scheduled disk
+cleanup (`scripts/clean-workdirs.sh` runs by hand). Items marked **to be confirmed** above have not been
 verified on a second device.
+
 ## Contributing and security
 
 Before you push, run `bash scripts/hygiene-scan.sh`. To also check for your own host, account and project

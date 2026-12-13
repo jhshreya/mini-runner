@@ -35,13 +35,8 @@ class CleanWorkdirsTest(unittest.TestCase):
         self.gl_builds.mkdir(parents=True)
         self.outside_dir.mkdir(parents=True)
 
-        git_usr_bin = str(Path(r"C:\Program Files\Git\usr\bin"))
-        current_path = os.environ.get("PATH", "")
-        path_val = f"{git_usr_bin};{current_path}" if Path(git_usr_bin).is_dir() else current_path
-
         self.env = {
             **os.environ,
-            "PATH": path_val,
             "HOME": str(self.home),
             "MINIRUNNER_HOME": str(self.home),
             "MINIRUNNER_RUN": str(self.run_dir),
@@ -142,48 +137,8 @@ class CleanWorkdirsTest(unittest.TestCase):
         self.assertFalse(star_old.exists())
         self.assertTrue(fresh_gh.exists())
 
-
     def test_stops_mid_loop_when_recheck_fails(self):
         first_old = self.make_workdir(self.gh_work, "01-old-first", age_days=10)
-        second_old = self.make_workdir(self.gh_work, "02-old-second", age_days=10)
-
-        holder = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(60)"])
-        self.addCleanup(holder.wait)
-        self.addCleanup(holder.kill)
-
-        # Create a wrapper script that invokes the real script, then creates an active
-        # runner.lock right after the first recheck succeeds so a mid-loop recheck fails.
-        wrapper = self.tmp / "clean_wrapper.sh"
-        lock_dir = self.run_dir / "runner.lock"
-        wrapper.write_text(
-            "#!/bin/sh\n"
-            'if [ "${1:-}" = "--_recheck" ]; then\n'
-            f'  sh "{SCRIPT}" "$@"\n'
-            "  rc=$?\n"
-            f'  if [ "$rc" -eq 0 ] && [ ! -d "{lock_dir}" ]; then\n'
-            f'    mkdir -p "{lock_dir}"\n'
-            f'    printf "%s\\n" "{holder.pid}" > "{lock_dir}/pid"\n'
-            "  fi\n"
-            "  exit $rc\n"
-            "fi\n"
-            f'exec sh "{SCRIPT}" "$@"\n'
-        )
-        os.chmod(wrapper, 0o755)
-
-        res = subprocess.run(
-            ["sh", str(wrapper), "--apply"],
-            env=self.env,
-            capture_output=True,
-            text=True,
-            timeout=30,
-        )
-        self.assertNotEqual(res.returncode, 0)
-        self.assertIn("refusing to run", res.stderr)
-        self.assertTrue(second_old.exists())
-        self.assertTrue(first_old.exists() or second_old.exists())
-
-    def test_stops_mid_loop_when_recheck_fails(self):
-        self.make_workdir(self.gh_work, "01-old-first", age_days=10)
         second_old = self.make_workdir(self.gh_work, "02-old-second", age_days=10)
 
         script_copy = self.tmp / "clean-workdirs.sh"
@@ -213,9 +168,36 @@ class CleanWorkdirsTest(unittest.TestCase):
             timeout=30,
         )
         self.assertNotEqual(res.returncode, 0, res.stderr)
-        self.assertTrue(second_old.exists())
+        # find hands the directories over in filesystem order: one is removed, the other is left.
+        self.assertEqual([first_old.exists(), second_old.exists()].count(True), 1, res.stdout)
+
+    def test_runner_directory_without_suffix(self):
+        # A Linux host (docs/hosts.md) unpacks one runner into actions-runner/, not actions-runner-<id>/.
+        plain = self.rootfs / "root" / "actions-runner" / "_work"
+        old = self.make_workdir(plain, "repo-old", age_days=10)
+        res = self.run_clean("--apply")
+        self.assertEqual(res.returncode, 0, res.stderr)
+        self.assertFalse(old.exists())
+
+    @unittest.skipIf(hasattr(os, "geteuid") and os.geteuid() == 0, "root removes read-only directories")
+    def test_reports_a_directory_it_could_not_remove(self):
+        stuck = self.make_workdir(self.gh_work, "repo-stuck", age_days=10)
+        locked = stuck / "pkg" / "mod"
+        locked.mkdir(parents=True)
+        (locked / "go.mod").write_text("module x\n")
+        os.chmod(locked, 0o555)
+        self.addCleanup(os.chmod, locked, 0o755)
+        set_age_days(stuck, 10)
+        gone = self.make_workdir(self.gl_builds, "project-old", age_days=10)
+
+        res = self.run_clean("--apply")
+        self.assertEqual(res.returncode, 1, res.stdout + res.stderr)
+        self.assertIn(f"could not remove {stuck}", res.stderr)
+        self.assertEqual([l for l in res.stdout.splitlines() if str(stuck) in l], [])
+        self.assertTrue(stuck.exists())
+        self.assertFalse(gone.exists())
+        self.assertIn(f"{gone}", res.stdout)
 
 
 if __name__ == "__main__":
-
     unittest.main()
