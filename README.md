@@ -124,8 +124,8 @@ have not been done.
   task killers can stop runners at any time. A setup counts as working only after a **24 h soak** with no
   manual restarts.
 - **Disk grows.** `actions-runner-*/_work` and the GitLab build dirs are never cleaned on their own. Stop the
-  runners, then run `sh scripts/clean-workdirs.sh` (a dry run that lists what is older than 7 days) and
-  `sh scripts/clean-workdirs.sh --apply` to delete it. It refuses while a runner is up.
+  runners, then run `sh scripts/clean-workdirs.sh` (a dry run that lists the work dirs nothing was written to
+  in 7 days) and `sh scripts/clean-workdirs.sh --apply` to delete them. It refuses while a runner is up.
 - **Not a sandbox.** proot isolates by path, not by user. On a public repo, a fork's pull request runs on
   the phone only after you approve it. See [Public repositories](#public-repositories).
 

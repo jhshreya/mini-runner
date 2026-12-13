@@ -69,7 +69,7 @@ class CleanWorkdirsTest(unittest.TestCase):
 
         dry = self.run_clean()
         self.assertEqual(dry.returncode, 0, dry.stderr)
-        self.assertIn("nothing older than 7 days", dry.stdout)
+        self.assertIn("no work dir left untouched for 7 days", dry.stdout)
         self.assertTrue(recent_gh.exists())
         self.assertTrue(recent_gl.exists())
 
@@ -171,6 +171,20 @@ class CleanWorkdirsTest(unittest.TestCase):
         # find hands the directories over in filesystem order: one is removed, the other is left.
         self.assertEqual([first_old.exists(), second_old.exists()].count(True), 1, res.stdout)
 
+    def test_keeps_a_work_dir_with_recent_content(self):
+        # The runner writes into _work/REPO/REPO; the top directory's own mtime does not move.
+        in_use = self.make_workdir(self.gh_work, "repo-daily", age_days=10)
+        checkout = in_use / "repo-daily"
+        checkout.mkdir()
+        (checkout / "built-today.txt").write_text("x\n")
+        set_age_days(in_use, 10)
+        stale = self.make_workdir(self.gh_work, "repo-stale", age_days=10)
+
+        res = self.run_clean("--apply")
+        self.assertEqual(res.returncode, 0, res.stderr)
+        self.assertTrue(in_use.exists())
+        self.assertFalse(stale.exists())
+
     def test_runner_directory_without_suffix(self):
         # A Linux host (docs/hosts.md) unpacks one runner into actions-runner/, not actions-runner-<id>/.
         plain = self.rootfs / "root" / "actions-runner" / "_work"
@@ -185,6 +199,8 @@ class CleanWorkdirsTest(unittest.TestCase):
         locked = stuck / "pkg" / "mod"
         locked.mkdir(parents=True)
         (locked / "go.mod").write_text("module x\n")
+        for path in (locked / "go.mod", locked, locked.parent):
+            set_age_days(path, 10)
         os.chmod(locked, 0o555)
         self.addCleanup(os.chmod, locked, 0o755)
         set_age_days(stuck, 10)

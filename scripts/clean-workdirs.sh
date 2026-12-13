@@ -1,5 +1,6 @@
 #!/data/data/com.termux/files/usr/bin/sh
-# clean-workdirs.sh [--days N] [--apply]: prune old GitHub Actions (_work) and GitLab (builds) work directories.
+# clean-workdirs.sh [--days N] [--apply]: prune GitHub Actions (_work) and GitLab (builds) work directories
+# that nothing was written to in N days (default 7).
 #
 # Dry run is the default: prints each candidate directory path and size without deleting anything unless
 # --apply is given. Refuses to run while a runner started by runner-ctl.sh or gh-runners-ctl.sh is up, or
@@ -146,7 +147,7 @@ fi
 marker_file=$(mktemp 2>/dev/null || printf '%s/clean-workdirs.%s' "${TMPDIR:-/tmp}" "$$")
 rm -f "$marker_file" "$marker_file.failed"
 
-export APPLY RUN MINIRUNNER_HOME MINIRUNNER_ROOTFS GH_RUNNER_ROOT GITLAB_RUNNER_WORKDIR PROOT_DISTRO
+export APPLY DAYS RUN MINIRUNNER_HOME MINIRUNNER_ROOTFS GH_RUNNER_ROOT GITLAB_RUNNER_WORKDIR PROOT_DISTRO
 
 IFS='
 '
@@ -157,6 +158,11 @@ for base in $roots; do
     self_script=$2
     shift 2
     for entry in "$@"; do
+      # A runner writes inside its work dir (_work/REPO/REPO), so the top directory keeps an old mtime while
+      # the repository is built every day: skip any directory with something modified in the last N days.
+      if [ "$DAYS" -gt 0 ] && [ -n "$(find "$entry" -mtime -"$DAYS" -print 2>/dev/null | head -n 1)" ]; then
+        continue
+      fi
       : > "$marker"
       if ! sh "$self_script" --_recheck; then
         exit 1
@@ -184,7 +190,7 @@ done
 unset IFS
 
 if [ ! -f "$marker_file" ]; then
-  echo "clean_workdirs: nothing older than $DAYS days"
+  echo "clean_workdirs: no work dir left untouched for $DAYS days"
 fi
 rc=0
 [ -f "$marker_file.failed" ] && rc=1
